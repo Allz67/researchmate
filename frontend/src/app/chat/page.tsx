@@ -1,0 +1,731 @@
+"use client";
+
+import React, { Suspense, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
+import {
+  Send,
+  Lightbulb,
+  GitCompare,
+  BookOpen,
+  Pin,
+  X,
+  Plus,
+  Trash2,
+  ExternalLink,
+  FileText,
+  Quote,
+  Search,
+  MessageSquare,
+  SlidersHorizontal,
+  Loader2,
+  ShieldCheck,
+} from "lucide-react";
+import {
+  apiGet,
+  apiJson,
+  formatDoiUrl,
+  streamRagChat,
+  type ChatSessionSummary,
+  type CitationItem,
+  type FilterOptions,
+} from "@/lib/api";
+import { usePinnedPapers } from "@/lib/pinned-context";
+import RemaMascot from "@/components/RemaMascot";
+import PaperDetailModal from "@/components/PaperDetailModal";
+
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  rewritten_query?: string;
+  citations?: CitationItem[];
+}
+
+function normalizeMathMarkdown(text: string): string {
+  return text
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) => `\n$$\n${expr.trim()}\n$$\n`)
+    .replace(/\\\((.*?)\\\)/g, (_, expr) => `$${expr}$`);
+}
+
+const STARTER_PROMPTS = [
+  {
+    mode: "qa" as const,
+    label: "Tanya Literatur",
+    prompt: "Apa metode terbaru yang paling efektif untuk deteksi serangan DDoS dan keamanan jaringan berbasis deep learning?",
+  },
+  {
+    mode: "idea" as const,
+    label: "Ide & Celah Riset",
+    prompt: "Saya tertarik meneliti Explainable AI (XAI) pada diagnosis citra medis. Apa celah penelitian yang masih terbuka dan 3 ide judul penelitian yang kuat?",
+  },
+  {
+    mode: "idea" as const,
+    label: "Topik Sedang Tren",
+    prompt: "Bagaimana perkembangan penggunaan Large Language Models untuk rekayasa perangkat lunak 2023–2026 serta peluang risetnya?",
+  },
+  {
+    mode: "compare" as const,
+    label: "Bandingkan Metode",
+    prompt: "Bandingkan pendekatan Federated Learning dengan Differential Privacy dan Homomorphic Encryption untuk privasi data kesehatan.",
+  },
+];
+
+function ChatContent() {
+  const searchParams = useSearchParams();
+  const { pinned, removePin, clearPins } = usePinnedPapers();
+
+  const [mode, setMode] = useState<"qa" | "idea" | "compare">(
+    (searchParams.get("mode") as "qa" | "idea" | "compare") || "qa"
+  );
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [activeCitations, setActiveCitations] = useState<CitationItem[]>([]);
+  const [highlightedCitation, setHighlightedCitation] = useState<number | null>(null);
+  const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
+
+  const [input, setInput] = useState(searchParams.get("q") || "");
+  const [topicId, setTopicId] = useState<string>(searchParams.get("topic_id") || "all");
+  const [yearMin, setYearMin] = useState<number>(2021);
+  const [yearMax, setYearMax] = useState<number>(2026);
+  const [workType, setWorkType] = useState<string>("all");
+  const [topK, setTopK] = useState<number>(7);
+
+  const [filters, setFilters] = useState<FilterOptions | null>(null);
+  const [streaming, setStreaming] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const endRef = useRef<HTMLDivElement>(null);
+  const didAutoRun = useRef<boolean>(false);
+
+  const loadSessions = () => {
+    apiGet<ChatSessionSummary[]>("/api/chat/sessions")
+      .then(setSessions)
+      .catch(() => { });
+  };
+
+  useEffect(() => {
+    apiGet<FilterOptions>("/api/filters").then(setFilters).catch(() => { });
+    loadSessions();
+  }, []);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streaming]);
+
+  const sendMessage = async (overrideText?: string, overrideMode?: "qa" | "idea" | "compare") => {
+    const text = (overrideText ?? input).trim();
+    const activeMode = overrideMode ?? mode;
+    if (!text || streaming) return;
+
+    setErrorMsg(null);
+    setInput("");
+    setStreaming(true);
+
+    const userMsgId = `u-${Date.now()}`;
+    const aiMsgId = `a-${Date.now() + 1}`;
+
+    setMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: "user", content: text },
+      { id: aiMsgId, role: "assistant", content: "", citations: [] },
+    ]);
+
+    await streamRagChat(
+      {
+        message: text,
+        mode: activeMode,
+        session_id: sessionId,
+        topic_id: topicId !== "all" ? Number(topicId) : null,
+        year_min: yearMin,
+        year_max: yearMax,
+        work_type: workType !== "all" ? workType : null,
+        pinned_paper_ids: pinned.map((p) => p.openalex_id),
+        top_k: topK,
+      },
+      {
+        onMeta: (meta) => {
+          setSessionId(meta.session_id);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === userMsgId ? { ...m, rewritten_query: meta.rewritten_query } : m
+            )
+          );
+        },
+        onCitations: (cits) => {
+          setActiveCitations(cits);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === aiMsgId ? { ...m, citations: cits } : m))
+          );
+        },
+        onDelta: (chunk) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId ? { ...m, content: m.content + chunk } : m
+            )
+          );
+        },
+        onDone: () => {
+          setStreaming(false);
+          loadSessions();
+        },
+        onError: (msg) => {
+          setErrorMsg(msg);
+          setStreaming(false);
+        },
+      }
+    );
+  };
+
+  useEffect(() => {
+    const initialQ = searchParams.get("q");
+    if (initialQ && !didAutoRun.current) {
+      didAutoRun.current = true;
+      const m = (searchParams.get("mode") as "qa" | "idea" | "compare") || "qa";
+      setMode(m);
+      setTimeout(() => {
+        sendMessage(initialQ, m);
+      }, 150);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const openSession = async (sid: string) => {
+    try {
+      const res = await apiGet<{
+        session: ChatSessionSummary;
+        messages: {
+          id: number;
+          role: "user" | "assistant";
+          content: string;
+          rewritten_query?: string;
+          citations: CitationItem[];
+        }[];
+      }>(`/api/chat/sessions/${sid}`);
+      setSessionId(sid);
+      setMode((res.session.mode as "qa" | "idea" | "compare") || "qa");
+      setMessages(
+        res.messages.map((m) => ({
+          id: String(m.id),
+          role: m.role,
+          content: m.content,
+          rewritten_query: m.rewritten_query,
+          citations: m.citations,
+        }))
+      );
+      const lastAi = [...res.messages].reverse().find((m) => m.role === "assistant");
+      setActiveCitations(lastAi?.citations || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  const deleteSession = async (sid: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    await apiJson(`/api/chat/sessions/${sid}`, "DELETE");
+    if (sessionId === sid) {
+      setSessionId(null);
+      setMessages([]);
+      setActiveCitations([]);
+    }
+    loadSessions();
+  };
+
+  const startNewChat = () => {
+    setSessionId(null);
+    setMessages([]);
+    setActiveCitations([]);
+    setErrorMsg(null);
+  };
+
+  const focusCitation = (idx: number) => {
+    setHighlightedCitation(idx);
+    const el = document.getElementById(`evidence-card-${idx}`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => setHighlightedCitation(null), 2600);
+  };
+
+  return (
+    <div className="mx-auto grid h-[calc(100vh-70px)] max-w-[1440px] grid-cols-1 gap-4 px-4 py-4 lg:grid-cols-12">
+      {/* LEFT SIDEBAR: SESSIONS + REFERENCE FILTERS */}
+      <aside className="hidden flex-col gap-3 overflow-y-auto lg:col-span-3 lg:flex">
+        <button
+          onClick={startNewChat}
+          className="flex items-center justify-center gap-2 rounded-2xl bg-[#2d5af7] px-4 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-[#1d44d8]"
+        >
+          <Plus className="h-4 w-4" /> Sesi Baru bersama Rema
+        </button>
+
+        {/* Reference Scope Filters */}
+        <div className="space-y-3 rounded-2xl border border-[#efe7d8] bg-white p-4 shadow-2xs">
+          <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[#2d5af7]" />
+            Filter Sumber Referensi
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-bold text-slate-500">Fokus Topik</label>
+            <select
+              value={topicId}
+              onChange={(e) => setTopicId(e.target.value)}
+              className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2.5 py-2 text-xs font-bold text-slate-700"
+            >
+              <option value="all">Semua {filters?.topics.length || 60} Topik</option>
+              {filters?.topics.map((t) => (
+                <option key={t.topic_id} value={String(t.topic_id)}>
+                  {t.display_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-500">Dari Tahun</label>
+              <select
+                value={yearMin}
+                onChange={(e) => setYearMin(Number(e.target.value))}
+                className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2 py-1.5 font-mono text-xs font-bold"
+              >
+                {[2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-500">Sampai</label>
+              <select
+                value={yearMax}
+                onChange={(e) => setYearMax(Number(e.target.value))}
+                className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2 py-1.5 font-mono text-xs font-bold"
+              >
+                {[2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-500">Jenis Paper</label>
+              <select
+                value={workType}
+                onChange={(e) => setWorkType(e.target.value)}
+                className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2 py-1.5 text-xs font-bold"
+              >
+                <option value="all">Semua</option>
+                <option value="article">Jurnal</option>
+                <option value="review">Review</option>
+                <option value="conference-paper">Konferensi</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-500">Jml. Rujukan</label>
+              <select
+                value={topK}
+                onChange={(e) => setTopK(Number(e.target.value))}
+                className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2 py-1.5 font-mono text-xs font-bold"
+              >
+                {[5, 7, 10].map((k) => (
+                  <option key={k} value={k}>{k} Jurnal</option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Pinned Papers Box */}
+        {pinned.length > 0 && (
+          <div className="rounded-2xl border-2 border-[#f65c02]/35 bg-[#fff3eb] p-3.5">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-extrabold text-[#f65c02]">
+                <Pin className="h-3.5 w-3.5" /> Paper Disematkan ({pinned.length})
+              </span>
+              <button onClick={clearPins} className="text-[11px] font-bold text-slate-500 hover:underline">
+                Hapus
+              </button>
+            </div>
+            <p className="mt-1 text-[10px] font-medium text-slate-600">
+              Paper yang disematkan otomatis diprioritaskan menjadi rujukan utama Rema.
+            </p>
+            <div className="mt-2 space-y-1.5">
+              {pinned.map((p) => (
+                <div
+                  key={p.openalex_id}
+                  className="flex items-start justify-between gap-2 rounded-xl bg-white p-2 text-[11px] shadow-2xs"
+                >
+                  <span className="line-clamp-2 font-bold text-slate-800">{p.title}</span>
+                  <button onClick={() => removePin(p.openalex_id)} className="text-slate-400 hover:text-rose-500">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Saved Chat History */}
+        <div className="flex-1 rounded-2xl border border-[#ebe4d6] bg-white p-3.5">
+          <div className="mb-2 flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+            <MessageSquare className="h-3.5 w-3.5 text-[#2d5af7]" /> Riwayat Konsultasi
+          </div>
+          {sessions.length === 0 ? (
+            <p className="text-[11px] text-slate-400">Belum ada riwayat sesi tersimpan.</p>
+          ) : (
+            <div className="space-y-1">
+              {sessions.map((s) => (
+                <div
+                  key={s.session_id}
+                  onClick={() => openSession(s.session_id)}
+                  className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs transition ${sessionId === s.session_id
+                      ? "bg-[#2d5af7] font-bold text-white"
+                      : "text-slate-600 hover:bg-[#fffbf4]"
+                    }`}
+                >
+                  <span className="truncate">{s.title}</span>
+                  <button
+                    onClick={(e) => deleteSession(s.session_id, e)}
+                    className={`hidden shrink-0 group-hover:block ${sessionId === s.session_id ? "text-white/80 hover:text-white" : "text-slate-400 hover:text-rose-500"
+                      }`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* CENTER: MAIN CHAT WORKSPACE */}
+      <section className="flex h-full flex-col overflow-hidden rounded-3xl border border-[#ebe4d6] bg-white shadow-xs lg:col-span-5 xl:col-span-6">
+        {/* Solid Flat #2d5af7 Top Mode Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ebe4d6] bg-[#2d5af7] px-4 py-3 text-white">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: "qa", label: "Tanya Literatur", icon: BookOpen },
+              { id: "idea", label: "Ide & Celah Riset", icon: Lightbulb },
+              { id: "compare", label: "Bandingkan Paper", icon: GitCompare },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = mode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setMode(tab.id as "qa" | "idea" | "compare")}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition ${active
+                      ? "bg-[#f65c02] text-white shadow-sm"
+                      : "bg-white/15 text-white hover:bg-white/25"
+                    }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white">
+            <ShieldCheck className="h-3.5 w-3.5 text-[#f65c02] fill-white" /> Berbasis Jurnal Asli
+          </span>
+        </div>
+
+        {/* Messages Feed */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+          {messages.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center px-3 text-center">
+              <RemaMascot variant="full" className="h-32 w-36" />
+              <h2 className="mt-2 text-xl font-extrabold text-slate-900">
+                Halo! Aku Rema, Teman Konsultasi Risetmu
+              </h2>
+              <p className="mt-2 max-w-lg text-xs leading-relaxed text-slate-600 sm:text-sm">
+                Tanyakan apa saja seputar penelitian Ilmu Komputer dalam <strong>Bahasa Indonesia maupun Inggris</strong>. Rema siap membantu merangkum literatur, menemukan ide dan celah riset, hingga membandingkan beberapa jurnal sekaligus — lengkap dengan tautan publikasi aslinya.
+              </p>
+
+              <div className="mt-6 grid w-full max-w-2xl gap-2.5 sm:grid-cols-2">
+                {STARTER_PROMPTS.map((sp, i) => (
+                  <button
+                    key={i}
+                    onClick={() => {
+                      setMode(sp.mode);
+                      sendMessage(sp.prompt, sp.mode);
+                    }}
+                    className="rounded-2xl border border-[#ebe4d6] bg-[#fffbf4] p-3.5 text-left transition hover:border-[#2d5af7] hover:bg-white hover:shadow-sm"
+                  >
+                    <span
+                      className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${sp.mode === "idea"
+                          ? "bg-[#f65c02] text-white"
+                          : "bg-[#2d5af7] text-white"
+                        }`}
+                    >
+                      {sp.label}
+                    </span>
+                    <p className="mt-2 text-xs font-bold leading-snug text-slate-800">
+                      {sp.prompt}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
+              >
+                {msg.role === "user" ? (
+                  <div className="max-w-[85%] space-y-1.5">
+                    <div className="rounded-2xl rounded-tr-sm bg-[#2d5af7] px-4 py-3 text-sm font-semibold text-white shadow-sm">
+                      {msg.content}
+                    </div>
+                    {msg.rewritten_query && (
+                      <div className="flex items-center justify-end gap-1.5 text-[11px] text-slate-400">
+                        <Search className="h-3 w-3 text-[#f65c02]" />
+                        <span>Kata kunci pencarian:</span>
+                        <span className="rounded-md border border-[#ebe4d6] bg-[#fffbf4] px-2 py-0.5 font-mono text-[10px] text-slate-600">
+                          {msg.rewritten_query}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="w-full rounded-2xl rounded-tl-sm border border-[#ebe4d6] bg-[#fffbf4]/75 p-4 sm:p-5">
+                    <div className="mb-2 flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
+                        <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-white p-0.5 ring-1 ring-[#ebe4d6]">
+                          <RemaMascot variant="head" className="h-6 w-6" />
+                        </span>
+                        Rema
+                      </div>
+                      {msg.citations && msg.citations.length > 0 && (
+                        <button
+                          onClick={() => setActiveCitations(msg.citations || [])}
+                          className="text-[11px] font-extrabold text-[#2d5af7] hover:underline"
+                        >
+                          {msg.citations.length} jurnal rujukan
+                        </button>
+                      )}
+                    </div>
+
+                    {msg.content ? (
+                      <div className="rag-markdown text-sm">
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm, remarkMath]}
+                          rehypePlugins={[rehypeKatex]}
+                        >
+                          {normalizeMathMarkdown(msg.content)}
+                        </ReactMarkdown>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 py-2 text-xs font-bold text-[#2d5af7]">
+                        <Loader2 className="h-4 w-4 animate-spin text-[#f65c02]" />
+                        Rema sedang membaca referensi jurnal...
+                      </div>
+                    )}
+
+                    {/* Quick clickable citation chips */}
+                    {msg.citations && msg.citations.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#efe8da] pt-3">
+                        <span className="text-[11px] font-bold text-slate-400">Referensi:</span>
+                        {msg.citations.map((c) => (
+                          <button
+                            key={c.index}
+                            onClick={() => {
+                              setActiveCitations(msg.citations || []);
+                              focusCitation(c.index);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#2d5af7] px-2.5 py-0.5 text-[11px] font-bold text-white transition hover:bg-[#f65c02]"
+                            title={c.title}
+                          >
+                            [{c.index}] {c.publication_year}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+
+          {errorMsg && (
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-semibold text-rose-700">
+              {errorMsg}
+            </div>
+          )}
+          <div ref={endRef} />
+        </div>
+
+        {/* Input Composer */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            sendMessage();
+          }}
+          className="border-t border-[#ebe4d6] bg-white p-3.5"
+        >
+          <div className="flex items-end gap-2">
+            <textarea
+              rows={2}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  sendMessage();
+                }
+              }}
+              placeholder={
+                mode === "idea"
+                  ? "Ceritakan minat risetmu ke Rema untuk mendapatkan analisis celah & 3 usulan topik baru..."
+                  : mode === "compare"
+                    ? "Minta Rema membandingkan metode/paper (paper yang disematkan ikut dibandingkan otomatis)..."
+                    : "Tulis pertanyaan risetmu untuk Rema di sini (Bahasa Indonesia atau Inggris)..."
+              }
+              className="flex-1 resize-none rounded-2xl border-2 border-[#e8dfd0] bg-[#fffbf4] px-4 py-2.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#2d5af7] focus:bg-white focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={streaming || !input.trim()}
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#f65c02] text-white shadow-md transition hover:bg-[#e05200] disabled:opacity-40"
+            >
+              {streaming ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* RIGHT PANEL: LIVE EVIDENCE & CITATIONS */}
+      <aside className="flex h-full flex-col overflow-hidden rounded-2xl border border-[#ece3d3] bg-white lg:col-span-4 xl:col-span-3">
+        <div className="border-b border-[#ece3d3] bg-[#fffbf4] px-4 py-3.5">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <BookOpen className="h-4 w-4 text-[#f65c02]" />
+            Referensi Jurnal ({activeCitations.length})
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Klik kartu jurnal untuk membaca abstrak lengkap, atau klik nomor sitasi pada jawaban Rema.
+          </p>
+        </div>
+
+        <div className="flex-1 space-y-2.5 overflow-y-auto p-3.5">
+          {activeCitations.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#e2d9c8] bg-[#fffbf4]/60 p-6 text-center text-xs leading-relaxed text-slate-500">
+              Daftar jurnal asli yang digunakan Rema untuk menjawab pertanyaanmu akan tampil otomatis di sini lengkap dengan DOI dan tautan baca.
+            </div>
+          ) : (
+            activeCitations.map((c) => {
+              const isHighlighted = highlightedCitation === c.index;
+              return (
+                <div
+                  key={`${c.index}-${c.openalex_id}`}
+                  id={`evidence-card-${c.index}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedPaperId(c.openalex_id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedPaperId(c.openalex_id);
+                    }
+                  }}
+                  className={`group cursor-pointer rounded-xl border p-3.5 text-left transition-colors ${isHighlighted
+                      ? "border-[#f65c02] bg-[#fff3eb] ring-1 ring-[#f65c02]/40"
+                      : "border-[#ece3d3] bg-[#fffbf4]/50 hover:border-[#2d5af7]/60 hover:bg-white"
+                    }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-[#2d5af7] px-2 text-[11px] font-semibold text-white tabular-nums">
+                      {c.index}
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      {c.is_pinned && (
+                        <span className="font-semibold text-[#f65c02]">
+                          Disematkan
+                        </span>
+                      )}
+                      {c.cosine_sim != null && (
+                        <span className="font-semibold text-[#f65c02] tabular-nums">
+                          {(c.cosine_sim * 100).toFixed(0)}% cocok
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <h4 className="mt-2 text-[13px] font-semibold leading-snug text-slate-900 transition-colors group-hover:text-[#2d5af7]">
+                    {c.title}
+                  </h4>
+
+                  <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                    {c.publication_year} ·{" "}
+                    <span className="inline-flex items-center gap-0.5 font-medium text-[#2d5af7]">
+                      <Quote className="h-2.5 w-2.5" /> {c.cited_by_count} sitasi
+                    </span>
+                  </p>
+
+                  <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-slate-600">
+                    {c.abstract_snippet}
+                  </p>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#efe8da] pt-2 text-xs">
+                    <div className="flex items-center gap-3">
+                      {c.doi && (
+                        <a
+                          href={formatDoiUrl(c.doi)}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1 font-semibold text-[#2d5af7] hover:underline"
+                        >
+                          DOI <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      {c.oa_url && (
+                        <a
+                          href={c.oa_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1 font-semibold text-[#f65c02] hover:underline"
+                        >
+                          <FileText className="h-3 w-3" /> Baca Jurnal
+                        </a>
+                      )}
+                    </div>
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-500 transition-colors group-hover:text-[#2d5af7]">
+                      <BookOpen className="h-3 w-3" /> Abstrak Lengkap
+                    </span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </aside>
+
+      <PaperDetailModal
+        openalexId={selectedPaperId}
+        onClose={() => setSelectedPaperId(null)}
+        onSelectPaper={(nextId) => setSelectedPaperId(nextId)}
+      />
+    </div>
+  );
+}
+
+export default function ChatPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-7xl px-4 py-10 text-sm text-slate-500">
+          Memuat halaman Tanya Rema...
+        </div>
+      }
+    >
+      <ChatContent />
+    </Suspense>
+  );
+}

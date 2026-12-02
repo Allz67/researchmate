@@ -1,0 +1,47 @@
+name: ResearchMate Incremental Paper Sync
+
+on:
+  schedule:
+    # Every Sunday at 20:00 WIB (13:00 UTC Sunday)
+    - cron: "0 13 * * 0"
+  workflow_dispatch:
+    inputs:
+      from_date:
+        description: "Fetch publications since YYYY-MM-DD (optional)"
+        required: false
+        default: ""
+      limit:
+        description: "Max new accepted papers to ingest"
+        required: false
+        default: "35"
+
+jobs:
+  incremental-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r researchmate_app/backend/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+
+      - name: Write Google Service Account credentials
+        if: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON != '' }}
+        run: |
+          echo '${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}' > researchmate_app/backend/service_account.json
+
+      - name: Run ResearchMate Incremental ETL + Quality Gate
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_SPREADSHEET_ID: ${{ secrets.GOOGLE_SPREADSHEET_ID }}
+          OPENALEX_CONTACT_EMAIL: ${{ secrets.OPENALEX_CONTACT_EMAIL }}
+        run: |
+          cd researchmate_app/backend
+          python -m app.sync_pipeline --limit "${{ github.event.inputs.limit || '35' }}" ${{ github.event.inputs.from_date != '' && format('--from-date {0}', github.event.inputs.from_date) || '' }}

@@ -1,0 +1,243 @@
+@import "tailwindcss";
+
+:root {
+  --brand-blue: #2d5af7;
+  --brand-blue-dark: #1d44d8;
+  --brand-blue-soft: #eef2ff;
+  --brand-orange: #f65c02;
+  --brand-orange-dark: #d94d00;
+  --brand-orange-soft: #fff3eb;
+  --brand-cream: #fffbf4;
+  --brand-white: #ffffff;
+  --ink-900: #0f172a;
+  --ink-700: #334155;
+  --ink-500: #64748b;
+  --border-warm: #ebe4d6;
+}
+
+@theme inline {
+  --color-brand-blue: #2d5af7;
+  --color-brand-orange: #f65c02;
+  --color-brand-cream: #fffbf4;
+  --font-sans: var(--font-dm-sans), system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-bricolage), var(--font-dm-sans), system-ui, sans-serif;
+  --font-mono: var(--font-dm-sans), system-ui, sans-serif;
+}
+
+html,
+body {
+  background-color: var(--brand-cream);
+  color: var(--ink-900);
+  font-family: var(--font-dm-sans), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-bricolage), var(--font-dm-sans), system-ui, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #f7f1e5;
+}
+::-webkit-scrollbar-thumb {
+  background: #d6cbb8;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #b8aa94;
+}
+
+/* Markdown styles for RAG Chatbot responses */
+.rag-markdown h1,
+.rag-markdown h2,
+.rag-markdown h3 {
+  font-weight: 700;
+  color: #0f172a;
+  margin-top: 1.1rem;
+  margin-bottom: 0.45rem;
+  line-height: 1.35;
+}
+.rag-markdown h3 {
+  font-size: 1rem;
+  color: #1d44d8;
+}
+.rag-markdown p {
+  margin-bottom: 0.7rem;
+  line-height: 1.7;
+  color: #1e293b;
+}
+.rag-markdown ul,
+.rag-markdown ol {
+  margin-bottom: 0.75rem;
+  padding-left: 1.25rem;
+}
+.rag-markdown ul {
+  list-style-type: disc;
+}
+.rag-markdown ol {
+  list-style-type: decimal;
+}
+.rag-markdown li {
+  margin-bottom: 0.35rem;
+  line-height: 1.65;
+  color: #1e293b;
+}
+.rag-markdown strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+.rag-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9rem 0;
+  font-size: 0.84rem;
+  background: #ffffff;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+}
+.rag-markdown th {
+  background: #eef2ff;
+  color: #1d44d8;
+  text-align: left;
+  font-weight: 700;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid #dbe4ff;
+}
+.rag-markdown td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: top;
+  color: #334155;
+}
+.rag-markdown code {
+  background: #f1f5f9;
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.3rem;
+  font-size: 0.85em;
+  color: #1d44d8;
+}
+.rag-markdown .katex {
+  font-size: 1.02em;
+  color: #0f172a;
+}
+.rag-markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.45rem 0;
+  margin: 0.6rem 0;
+}
+
+/* Subtle, organic idle animations for Rema mascot */
+@keyframes rema-head-idle {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  28% {
+    transform: translateY(-2.5px) rotate(0deg);
+  }
+  42% {
+    transform: translateY(-3px) rotate(3.2deg);
+  }
+  56% {
+    transform: translateY(-1px) rotate(2.6deg);
+  }
+  70% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  84% {
+    transform: translateY(-1.5px) rotate(-2.2deg);
+  }
+}
+
+@keyframes rema-eye-blink {
+  0%, 86%, 94%, 100% {
+    transform: scaleY(1);
+  }
+  90% {
+    transform: scaleY(0.08);
+  }
+}
+
+@keyframes rema-paw-tap {
+  0%, 60%, 100% {
+    transform: translateY(0px);
+  }
+  66% {
+    transform: translateY(-2px);
+  }
+  72% {
+    transform: translateY(0px);
+  }
+  78% {
+    transform: translateY(-1.6px);
+  }
+  84% {
+    transform: translateY(0px);
+  }
+}
+
+@keyframes rema-shadow-breathe {
+  0%, 100% {
+    transform: scaleX(1);
+    opacity: 0.2;
+  }
+  42% {
+    transform: scaleX(0.95);
+    opacity: 0.15;
+  }
+}
+
+.rema-head-group {
+  transform-box: fill-box;
+  transform-origin: 50% 82%;
+  animation: rema-head-idle 6.8s ease-in-out infinite;
+}
+
+.rema-eyes-group {
+  transform-box: fill-box;
+  transform-origin: 50% 65%;
+  animation: rema-eye-blink 4.6s ease-in-out infinite;
+}
+
+.rema-paw-left {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rema-paw-tap 5.4s ease-in-out infinite;
+}
+
+.rema-paw-right {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rema-paw-tap 5.4s ease-in-out 0.35s infinite;
+}
+
+.rema-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rema-shadow-breathe 6.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rema-head-group,
+  .rema-eyes-group,
+  .rema-paw-left,
+  .rema-paw-right,
+  .rema-shadow {
+    animation: none !important;
+  }
+}
