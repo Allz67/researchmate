@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   Loader2,
   ShieldCheck,
+  RefreshCw,
 } from "lucide-react";
 import {
   apiGet,
@@ -52,28 +53,12 @@ function normalizeMathMarkdown(text: string): string {
     .replace(/\\\((.*?)\\\)/g, (_, expr) => `$${expr}$`);
 }
 
-const STARTER_PROMPTS = [
-  {
-    mode: "qa" as const,
-    label: "Tanya Literatur",
-    prompt: "Apa metode terbaru yang paling efektif untuk deteksi serangan DDoS dan keamanan jaringan berbasis deep learning?",
-  },
-  {
-    mode: "idea" as const,
-    label: "Ide & Celah Riset",
-    prompt: "Saya tertarik meneliti Explainable AI (XAI) pada diagnosis citra medis. Apa celah penelitian yang masih terbuka dan 3 ide judul penelitian yang kuat?",
-  },
-  {
-    mode: "idea" as const,
-    label: "Topik Sedang Tren",
-    prompt: "Bagaimana perkembangan penggunaan Large Language Models untuk rekayasa perangkat lunak beberapa tahun terakhir serta peluang risetnya?",
-  },
-  {
-    mode: "compare" as const,
-    label: "Bandingkan Metode",
-    prompt: "Bandingkan pendekatan Federated Learning dengan Differential Privacy dan Homomorphic Encryption untuk privasi data kesehatan.",
-  },
-];
+interface StarterPrompt {
+  mode: "qa" | "idea" | "compare";
+  label: string;
+  prompt: string;
+  topic_id?: number;
+}
 
 function ChatContent() {
   const searchParams = useSearchParams();
@@ -98,6 +83,8 @@ function ChatContent() {
   const [topK, setTopK] = useState<number>(7);
 
   const [filters, setFilters] = useState<FilterOptions | null>(null);
+  const [starterPrompts, setStarterPrompts] = useState<StarterPrompt[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState<boolean>(true);
   const [streaming, setStreaming] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -108,6 +95,15 @@ function ChatContent() {
     filters?.years && filters.years.length > 0
       ? filters.years
       : Array.from({ length: Math.max(2026, currentYear) - 2021 + 1 }, (_, i) => 2021 + i);
+
+  const loadSuggestions = (activeTopicId: string = topicId) => {
+    setLoadingSuggestions(true);
+    const qs = activeTopicId !== "all" ? `?topic_id=${encodeURIComponent(activeTopicId)}` : "";
+    apiGet<StarterPrompt[]>(`/api/chat/suggestions${qs}`)
+      .then((items) => setStarterPrompts(items || []))
+      .catch(() => setStarterPrompts([]))
+      .finally(() => setLoadingSuggestions(false));
+  };
 
   const loadSessions = () => {
     apiGet<ChatSessionSummary[]>("/api/chat/sessions")
@@ -127,6 +123,11 @@ function ChatContent() {
       .catch(() => { });
     loadSessions();
   }, []);
+
+  useEffect(() => {
+    loadSuggestions(topicId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topicId]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -463,29 +464,55 @@ function ChatContent() {
                 Tanyakan apa saja seputar penelitian Ilmu Komputer dalam <strong>Bahasa Indonesia maupun Inggris</strong>. Rema siap membantu merangkum literatur, menemukan ide dan celah riset, hingga membandingkan beberapa jurnal sekaligus — lengkap dengan tautan publikasi aslinya.
               </p>
 
-              <div className="mt-6 grid w-full max-w-2xl gap-2.5 sm:grid-cols-2">
-                {STARTER_PROMPTS.map((sp, i) => (
+              <div className="mt-6 w-full max-w-2xl">
+                <div className="mb-2.5 flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {topicId !== "all"
+                      ? "Rekomendasi pertanyaan untuk topik terpilih"
+                      : "Rekomendasi dinamis dari tren riset terkini"}
+                  </span>
                   <button
-                    key={i}
-                    onClick={() => {
-                      setMode(sp.mode);
-                      sendMessage(sp.prompt, sp.mode);
-                    }}
-                    className="rounded-2xl border border-[#ebe4d6] bg-[#fffbf4] p-3.5 text-left transition hover:border-[#2d5af7] hover:bg-white hover:shadow-sm"
+                    type="button"
+                    onClick={() => loadSuggestions(topicId)}
+                    disabled={loadingSuggestions}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#e5dccb] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-[#2d5af7] hover:text-[#2d5af7] disabled:opacity-50"
                   >
-                    <span
-                      className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${sp.mode === "idea"
-                          ? "bg-[#f65c02] text-white"
-                          : "bg-[#2d5af7] text-white"
-                        }`}
-                    >
-                      {sp.label}
-                    </span>
-                    <p className="mt-2 text-xs font-bold leading-snug text-slate-800">
-                      {sp.prompt}
-                    </p>
+                    <RefreshCw className={`h-3 w-3 ${loadingSuggestions ? "animate-spin" : ""}`} />
+                    Acak rekomendasi
                   </button>
-                ))}
+                </div>
+
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {loadingSuggestions && starterPrompts.length === 0
+                    ? [0, 1, 2, 3].map((idx) => (
+                        <div
+                          key={idx}
+                          className="h-24 animate-pulse rounded-2xl border border-[#ebe4d6] bg-[#fffbf4]"
+                        />
+                      ))
+                    : starterPrompts.map((sp, i) => (
+                        <button
+                          key={`${sp.topic_id ?? i}-${i}`}
+                          onClick={() => {
+                            setMode(sp.mode);
+                            sendMessage(sp.prompt, sp.mode);
+                          }}
+                          className="rounded-2xl border border-[#ebe4d6] bg-[#fffbf4] p-3.5 text-left transition hover:border-[#2d5af7] hover:bg-white hover:shadow-sm"
+                        >
+                          <span
+                            className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${sp.mode === "idea"
+                                ? "bg-[#f65c02] text-white"
+                                : "bg-[#2d5af7] text-white"
+                              }`}
+                          >
+                            {sp.label}
+                          </span>
+                          <p className="mt-2 text-xs font-bold leading-snug text-slate-800">
+                            {sp.prompt}
+                          </p>
+                        </button>
+                      ))}
+                </div>
               </div>
             </div>
           ) : (

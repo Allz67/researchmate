@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 from typing import Any
 
@@ -333,3 +334,167 @@ def get_filter_options() -> dict[str, Any]:
         "work_types": [dict(r) for r in work_types],
         "years": [int(r["publication_year"]) for r in years],
     }
+
+
+def get_chat_suggestions(client_id: str = "", topic_id: int | None = None) -> list[dict[str, Any]]:
+    """Build 4 dynamic starter prompts from live DB topics, trends, and optional browser history."""
+    with get_db() as conn:
+        t_rows = conn.execute("SELECT * FROM topics ORDER BY doc_count DESC").fetchall()
+        recent_titles: list[str] = []
+        cid = (client_id or "").strip()[:80]
+        if cid:
+            s_rows = conn.execute(
+                "SELECT title FROM chat_sessions WHERE client_id = ? ORDER BY updated_at DESC LIMIT 5",
+                (cid,),
+            ).fetchall()
+            recent_titles = [str(r["title"] or "").lower() for r in s_rows if r["title"]]
+
+    topics = [_parse_topic_row(r) for r in t_rows]
+    if not topics:
+        return []
+
+    topic_map = {t["topic_id"]: t for t in topics}
+
+    def _kw_phrase(t: dict[str, Any]) -> str:
+        kws = [k for k in t.get("keywords", []) if len(k) >= 3][:2]
+        return f" (seperti {', '.join(kws)})" if kws else ""
+
+    def _growth_phrase(t: dict[str, Any]) -> str:
+        g = float(t.get("growth_rate_pct", 0.0))
+        return f" ({g:+.0f}%)" if g > 0 else ""
+
+    # 1. If user filtered a specific topic, tailor all 4 cards to that topic
+    if topic_id is not None and topic_id in topic_map:
+        t = topic_map[topic_id]
+        nb_name = t["neighbors"][0]["display_name"] if t.get("neighbors") else ""
+        compare_prompt = (
+            f"Bandingkan pendekatan riset antara {t['display_name']} dan {nb_name}, termasuk keunggulan, keterbatasan, serta peluang kolaborasi lintas-bidang."
+            if nb_name
+            else f"Bandingkan beberapa metode utama dalam topik {t['display_name']}{_kw_phrase(t)} dari sisi kinerja, keunggulan, dan keterbatasannya."
+        )
+        return [
+            {
+                "mode": "qa",
+                "label": "Tanya Literatur",
+                "topic_id": t["topic_id"],
+                "prompt": f"Apa metode terbaru yang paling efektif pada topik {t['display_name']}{_kw_phrase(t)} berdasarkan literatur terkini?",
+            },
+            {
+                "mode": "idea",
+                "label": "Ide & Celah Riset",
+                "topic_id": t["topic_id"],
+                "prompt": f"Saya tertarik meneliti {t['display_name']}. Apa celah penelitian yang masih terbuka dan 3 ide judul penelitian yang kuat?",
+            },
+            {
+                "mode": "idea",
+                "label": "Arah & Peluang",
+                "topic_id": t["topic_id"],
+                "prompt": f"Bagaimana perkembangan tren penelitian pada {t['display_name']}{_growth_phrase(t)} dan tantangan apa yang masih belum terpecahkan?",
+            },
+            {
+                "mode": "compare",
+                "label": "Bandingkan Metode",
+                "topic_id": t["topic_id"],
+                "prompt": compare_prompt,
+            },
+        ]
+
+    # 2. General dynamic mode: pick from live rising, popular, high-impact & neighbor pools
+    used_ids: set[int] = set()
+
+    def _pick(pool: list[dict[str, Any]]) -> dict[str, Any]:
+        candidates = [t for t in pool if t["topic_id"] not in used_ids]
+        if not candidates:
+            candidates = [t for t in topics if t["topic_id"] not in used_ids] or topics
+        chosen = random.choice(candidates)
+        used_ids.add(chosen["topic_id"])
+        return chosen
+
+    # Rising / Emerging pool (include any auto-discovered emerging topics >= 60 + top rising topics)
+    emerging = [t for t in topics if t["topic_id"] >= 60]
+    rising_pool = emerging + sorted(
+        [t for t in topics if t["doc_count"] >= 120 and (t["trend_status"] == "rising" or t["growth_rate_pct"] > 0)],
+        key=lambda x: x["growth_rate_pct"],
+        reverse=True,
+    )[:12]
+    if not rising_pool:
+        rising_pool = topics[:12]
+
+    popular_pool = topics[:15]
+    high_impact_pool = sorted(
+        [t for t in topics if t["doc_count"] >= 120],
+        key=lambda x: x["avg_citations"],
+        reverse=True,
+    )[:15] or topics[:15]
+    neighbor_pool = [t for t in topics[:25] if t.get("neighbors")]
+
+    # Optional light personalization from this browser's own recent chat titles
+    personalized_topic: dict[str, Any] | None = None
+    if recent_titles:
+        joined_hist = " ".join(recent_titles)
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for t in topics:
+            tokens = [w.lower() for w in t["display_name"].replace("/", " ").replace("&", " ").split() if len(w) >= 4]
+            tokens += [k.lower() for k in t.get("keywords", [])[:4] if len(k) >= 4]
+            hits = sum(1 for tok in set(tokens) if tok in joined_hist)
+            if hits > 0:
+                scored.append((hits, t))
+        if scored:
+            scored.sort(key=lambda x: x[0], reverse=True)
+            personalized_topic = random.choice([item[1] for item in scored[:3]])
+
+    t_rising = _pick(rising_pool)
+    t_qa = _pick(popular_pool)
+
+    if personalized_topic and personalized_topic["topic_id"] not in used_ids:
+        t_idea = personalized_topic
+        used_ids.add(t_idea["topic_id"])
+        idea_label = "Lanjutan Minatmu"
+    else:
+        t_idea = _pick(high_impact_pool)
+        idea_label = "Ide & Celah Riset"
+
+    t_cmp = _pick(neighbor_pool or popular_pool)
+    nb_candidates = [
+        n for n in t_cmp.get("neighbors", []) if n.get("display_name") and n["display_name"] != t_cmp["display_name"]
+    ]
+    if nb_candidates:
+        nb = random.choice(nb_candidates[:2])
+        cmp_prompt = (
+            f"Bandingkan pendekatan riset pada {t_cmp['display_name']} dengan {nb['display_name']}, "
+            f"termasuk kelebihan, keterbatasan, dan potensi gabungannya."
+        )
+    else:
+        cmp_prompt = (
+            f"Bandingkan metode-metode utama dalam {t_cmp['display_name']}{_kw_phrase(t_cmp)} "
+            f"dari sisi efektivitas dan keterbatasannya."
+        )
+
+    rising_badge = "Topik Baru Berkembang" if t_rising["topic_id"] >= 60 else "Topik Sedang Tren"
+
+    return [
+        {
+            "mode": "qa",
+            "label": "Tanya Literatur",
+            "topic_id": t_qa["topic_id"],
+            "prompt": f"Apa metode terbaru yang paling efektif untuk riset {t_qa['display_name']}{_kw_phrase(t_qa)} berdasarkan jurnal terkini?",
+        },
+        {
+            "mode": "idea",
+            "label": idea_label,
+            "topic_id": t_idea["topic_id"],
+            "prompt": f"Saya tertarik meneliti {t_idea['display_name']}. Apa celah penelitian yang masih terbuka dan 3 ide judul penelitian yang kuat?",
+        },
+        {
+            "mode": "idea",
+            "label": rising_badge,
+            "topic_id": t_rising["topic_id"],
+            "prompt": f"Topik {t_rising['display_name']} sedang tumbuh pesat{_growth_phrase(t_rising)}. Bagaimana perkembangannya dan peluang riset terbarunya?",
+        },
+        {
+            "mode": "compare",
+            "label": "Bandingkan Metode",
+            "topic_id": t_cmp["topic_id"],
+            "prompt": cmp_prompt,
+        },
+    ]

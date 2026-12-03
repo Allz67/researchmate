@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .analytics_service import get_dashboard_overview, get_filter_options, get_topic_detail
+from .analytics_service import get_chat_suggestions, get_dashboard_overview, get_filter_options, get_topic_detail
 from .config import (
     CORS_ORIGINS,
     GEMINI_API_KEY,
@@ -258,6 +258,15 @@ def api_chat_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.get("/api/chat/suggestions")
+def api_chat_suggestions(
+    topic_id: int | None = Query(default=None),
+    x_client_id: str | None = Header(default=None, alias="X-Client-Id"),
+) -> list[dict[str, Any]]:
+    cid = _resolve_client_id(x_client_id)
+    return get_chat_suggestions(client_id=cid, topic_id=topic_id)
 
 
 @app.get("/api/chat/sessions")
