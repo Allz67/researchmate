@@ -169,6 +169,7 @@ def get_dashboard_overview(force_refresh: bool = False) -> dict[str, Any]:
         for t in topics
     ]
 
+    topic_name_map = {t["topic_id"]: t["display_name"] for t in topics}
     umap_points = [
         {
             "id": r["openalex_id"],
@@ -176,7 +177,7 @@ def get_dashboard_overview(force_refresh: bool = False) -> dict[str, Any]:
             "year": int(r["publication_year"]),
             "citations": int(r["cited_by_count"]),
             "topic_id": int(r["topic_id"]),
-            "topic_name": get_topic_display_name(int(r["topic_id"])),
+            "topic_name": topic_name_map.get(int(r["topic_id"]), get_topic_display_name(int(r["topic_id"]))),
             "x": round(float(r["umap_x"]), 3),
             "y": round(float(r["umap_y"]), 3),
         }
@@ -290,7 +291,7 @@ def get_topic_detail(topic_id: int) -> dict[str, Any] | None:
 
     neighbor_names = [n["display_name"] for n in topic["neighbors"][:2]]
     interdisciplinary_prompt = (
-        f"Apa peluang riset lintas-bidang antara {topic['display_name']} dan {neighbor_names[0]} berdasarkan literatur 2023-2026?"
+        f"Apa peluang riset lintas-bidang antara {topic['display_name']} dan {neighbor_names[0]} berdasarkan literatur terkini?"
         if neighbor_names
         else f"Apa celah penelitian (research gap) terbaru pada topik {topic['display_name']}?"
     )

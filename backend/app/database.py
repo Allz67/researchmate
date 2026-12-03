@@ -146,6 +146,7 @@ def init_db(db_path: Path = SQLITE_DB_PATH) -> None:
 
         CREATE TABLE IF NOT EXISTS chat_sessions (
             session_id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL DEFAULT '',
             title TEXT NOT NULL DEFAULT 'New Research Session',
             mode TEXT NOT NULL DEFAULT 'qa',
             last_interaction_id TEXT,
@@ -164,6 +165,14 @@ def init_db(db_path: Path = SQLITE_DB_PATH) -> None:
             FOREIGN KEY (session_id) REFERENCES chat_sessions(session_id) ON DELETE CASCADE
         );
         """
+    )
+
+    # Safe incremental migration for pre-existing SQLite DBs without client_id
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(chat_sessions)").fetchall()}
+    if "client_id" not in cols:
+        conn.execute("ALTER TABLE chat_sessions ADD COLUMN client_id TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_sessions_client ON chat_sessions(client_id, updated_at DESC)"
     )
 
     conn.commit()
@@ -234,9 +243,11 @@ def save_chat_turn(
     assistant_answer: str,
     citations: list[dict[str, Any]],
     interaction_id: str | None = None,
+    client_id: str = "",
 ) -> None:
     now = utc_now_iso()
     title = (user_query[:70] + "...") if len(user_query) > 70 else user_query
+    cid = (client_id or "").strip()[:80]
     with get_db() as conn:
         existing = conn.execute(
             "SELECT session_id FROM chat_sessions WHERE session_id = ?", (session_id,)
@@ -244,19 +255,22 @@ def save_chat_turn(
         if not existing:
             conn.execute(
                 """
-                INSERT INTO chat_sessions(session_id, title, mode, last_interaction_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO chat_sessions(session_id, client_id, title, mode, last_interaction_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, title, mode, interaction_id, now, now),
+                (session_id, cid, title, mode, interaction_id, now, now),
             )
         else:
             conn.execute(
                 """
                 UPDATE chat_sessions
-                SET mode = ?, last_interaction_id = COALESCE(?, last_interaction_id), updated_at = ?
+                SET mode = ?,
+                    client_id = COALESCE(NULLIF(client_id, ''), ?),
+                    last_interaction_id = COALESCE(?, last_interaction_id),
+                    updated_at = ?
                 WHERE session_id = ?
                 """,
-                (mode, interaction_id, now, session_id),
+                (mode, cid, interaction_id, now, session_id),
             )
 
         conn.execute(

@@ -39,8 +39,9 @@ function ExplorerContent() {
   const [topicId, setTopicId] = useState<string>(searchParams.get("topic_id") || "all");
   const [subfield, setSubfield] = useState<string>("all");
   const [workType, setWorkType] = useState<string>("all");
+  const currentYear = new Date().getFullYear();
   const [yearMin, setYearMin] = useState<number>(2021);
-  const [yearMax, setYearMax] = useState<number>(2026);
+  const [yearMax, setYearMax] = useState<number>(Math.max(2026, currentYear));
   const [sortBy, setSortBy] = useState<string>("hybrid");
   const [page, setPage] = useState<number>(0);
 
@@ -51,9 +52,20 @@ function ExplorerContent() {
 
   const PAGE_SIZE = 15;
 
+  const availableYears =
+    filters?.years && filters.years.length > 0
+      ? filters.years
+      : Array.from({ length: Math.max(2026, currentYear) - 2021 + 1 }, (_, i) => 2021 + i);
+
   useEffect(() => {
     apiGet<FilterOptions>("/api/filters")
-      .then(setFilters)
+      .then((f) => {
+        setFilters(f);
+        if (f.years && f.years.length > 0) {
+          setYearMin(f.years[0]);
+          setYearMax(f.years[f.years.length - 1]);
+        }
+      })
       .catch(() => { });
   }, []);
 
@@ -159,7 +171,9 @@ function ExplorerContent() {
               }}
               className="w-full rounded-xl border border-[#e6decb] bg-[#fffbf4] px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#2d5af7] focus:outline-none"
             >
-              <option value="all">Semua {filters?.topics.length || 60} Topik</option>
+              <option value="all">
+                {filters?.topics.length ? `Semua ${filters.topics.length} Topik` : "Semua Topik"}
+              </option>
               {filters?.topics.map((t) => (
                 <option key={t.topic_id} value={String(t.topic_id)}>
                   {t.display_name} ({t.doc_count})
@@ -221,7 +235,7 @@ function ExplorerContent() {
                 }}
                 className="w-full rounded-xl border border-[#e6decb] bg-[#fffbf4] px-2.5 py-2 text-xs font-medium text-slate-700 tabular-nums"
               >
-                {[2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+                {availableYears.map((y) => (
                   <option key={y} value={y}>
                     {y}
                   </option>
@@ -236,7 +250,7 @@ function ExplorerContent() {
                 }}
                 className="w-full rounded-xl border border-[#e6decb] bg-[#fffbf4] px-2.5 py-2 text-xs font-medium text-slate-700 tabular-nums"
               >
-                {[2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+                {availableYears.map((y) => (
                   <option key={y} value={y}>
                     {y}
                   </option>

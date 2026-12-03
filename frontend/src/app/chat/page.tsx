@@ -66,7 +66,7 @@ const STARTER_PROMPTS = [
   {
     mode: "idea" as const,
     label: "Topik Sedang Tren",
-    prompt: "Bagaimana perkembangan penggunaan Large Language Models untuk rekayasa perangkat lunak 2023–2026 serta peluang risetnya?",
+    prompt: "Bagaimana perkembangan penggunaan Large Language Models untuk rekayasa perangkat lunak beberapa tahun terakhir serta peluang risetnya?",
   },
   {
     mode: "compare" as const,
@@ -91,8 +91,9 @@ function ChatContent() {
 
   const [input, setInput] = useState(searchParams.get("q") || "");
   const [topicId, setTopicId] = useState<string>(searchParams.get("topic_id") || "all");
+  const currentYear = new Date().getFullYear();
   const [yearMin, setYearMin] = useState<number>(2021);
-  const [yearMax, setYearMax] = useState<number>(2026);
+  const [yearMax, setYearMax] = useState<number>(Math.max(2026, currentYear));
   const [workType, setWorkType] = useState<string>("all");
   const [topK, setTopK] = useState<number>(7);
 
@@ -103,6 +104,11 @@ function ChatContent() {
   const endRef = useRef<HTMLDivElement>(null);
   const didAutoRun = useRef<boolean>(false);
 
+  const availableYears =
+    filters?.years && filters.years.length > 0
+      ? filters.years
+      : Array.from({ length: Math.max(2026, currentYear) - 2021 + 1 }, (_, i) => 2021 + i);
+
   const loadSessions = () => {
     apiGet<ChatSessionSummary[]>("/api/chat/sessions")
       .then(setSessions)
@@ -110,7 +116,15 @@ function ChatContent() {
   };
 
   useEffect(() => {
-    apiGet<FilterOptions>("/api/filters").then(setFilters).catch(() => { });
+    apiGet<FilterOptions>("/api/filters")
+      .then((f) => {
+        setFilters(f);
+        if (f.years && f.years.length > 0) {
+          setYearMin(f.years[0]);
+          setYearMax(f.years[f.years.length - 1]);
+        }
+      })
+      .catch(() => { });
     loadSessions();
   }, []);
 
@@ -275,7 +289,9 @@ function ChatContent() {
               onChange={(e) => setTopicId(e.target.value)}
               className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2.5 py-2 text-xs font-bold text-slate-700"
             >
-              <option value="all">Semua {filters?.topics.length || 60} Topik</option>
+              <option value="all">
+                {filters?.topics.length ? `Semua ${filters.topics.length} Topik` : "Semua Topik"}
+              </option>
               {filters?.topics.map((t) => (
                 <option key={t.topic_id} value={String(t.topic_id)}>
                   {t.display_name}
@@ -292,7 +308,7 @@ function ChatContent() {
                 onChange={(e) => setYearMin(Number(e.target.value))}
                 className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2 py-1.5 font-mono text-xs font-bold"
               >
-                {[2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+                {availableYears.map((y) => (
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>
@@ -304,7 +320,7 @@ function ChatContent() {
                 onChange={(e) => setYearMax(Number(e.target.value))}
                 className="w-full rounded-xl border border-[#ebe4d6] bg-[#fffbf4] px-2 py-1.5 font-mono text-xs font-bold"
               >
-                {[2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+                {availableYears.map((y) => (
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>

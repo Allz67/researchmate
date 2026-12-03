@@ -415,7 +415,7 @@ export default function HomePage() {
               Lihat Pergeseran Minat Penelitian dari Tahun ke Tahun
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-slate-600">
-              Bandingkan pertumbuhan enam topik terbesar Ilmu Komputer (2021–2026) agar kamu dapat melihat arah perkembangannya. Klik salah satu topik di bawah ini untuk membuka bacaan awalnya.
+              Bandingkan pertumbuhan {data.multi_year_legend.length} topik terbesar Ilmu Komputer ({data.kpis.year_range[0]}–{data.kpis.year_range[1]}) agar kamu dapat melihat arah perkembangannya. Klik salah satu topik di bawah ini untuk membuka bacaan awalnya.
             </p>
 
             <div className="mt-5 flex flex-wrap gap-2">

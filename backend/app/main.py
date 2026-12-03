@@ -9,7 +9,7 @@ from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -114,12 +114,18 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=2, max_length=3000)
     mode: str = Field(default="qa", pattern="^(qa|idea|compare)$")
     session_id: str | None = None
+    client_id: str | None = None
     topic_id: int | None = None
     year_min: int | None = None
     year_max: int | None = None
     work_type: str | None = None
     pinned_paper_ids: list[str] = Field(default_factory=list)
     top_k: int = Field(default=7, ge=2, le=12)
+
+
+def _resolve_client_id(header_val: str | None, body_val: str | None = None) -> str:
+    raw = (header_val or body_val or "").strip()
+    return raw[:80]
 
 
 class SyncRunRequest(BaseModel):
@@ -230,11 +236,16 @@ def api_paper_detail(openalex_id: str = Query(...)) -> dict[str, Any]:
 
 
 @app.post("/api/chat/stream")
-def api_chat_stream(req: ChatRequest) -> StreamingResponse:
+def api_chat_stream(
+    req: ChatRequest,
+    x_client_id: str | None = Header(default=None, alias="X-Client-Id"),
+) -> StreamingResponse:
+    cid = _resolve_client_id(x_client_id, req.client_id)
     generator = stream_rag_chat(
         message=req.message,
         mode=req.mode,
         session_id=req.session_id,
+        client_id=cid,
         topic_id=req.topic_id,
         year_min=req.year_min,
         year_max=req.year_max,
@@ -250,18 +261,39 @@ def api_chat_stream(req: ChatRequest) -> StreamingResponse:
 
 
 @app.get("/api/chat/sessions")
-def api_list_chat_sessions() -> list[dict[str, Any]]:
+def api_list_chat_sessions(
+    x_client_id: str | None = Header(default=None, alias="X-Client-Id"),
+) -> list[dict[str, Any]]:
+    cid = _resolve_client_id(x_client_id)
+    if not cid:
+        return []
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT session_id, title, mode, created_at, updated_at FROM chat_sessions ORDER BY updated_at DESC LIMIT 30"
+            """
+            SELECT session_id, title, mode, created_at, updated_at
+            FROM chat_sessions
+            WHERE client_id = ?
+            ORDER BY updated_at DESC
+            LIMIT 30
+            """,
+            (cid,),
         ).fetchall()
     return [dict(r) for r in rows]
 
 
 @app.get("/api/chat/sessions/{session_id}")
-def api_get_chat_session(session_id: str) -> dict[str, Any]:
+def api_get_chat_session(
+    session_id: str,
+    x_client_id: str | None = Header(default=None, alias="X-Client-Id"),
+) -> dict[str, Any]:
+    cid = _resolve_client_id(x_client_id)
+    if not cid:
+        raise HTTPException(status_code=404, detail="Sesi chat tidak ditemukan.")
     with get_db() as conn:
-        sess = conn.execute("SELECT * FROM chat_sessions WHERE session_id = ?", (session_id,)).fetchone()
+        sess = conn.execute(
+            "SELECT * FROM chat_sessions WHERE session_id = ? AND client_id = ?",
+            (session_id, cid),
+        ).fetchone()
         if not sess:
             raise HTTPException(status_code=404, detail="Sesi chat tidak ditemukan.")
         msgs = conn.execute(
@@ -285,9 +317,18 @@ def api_get_chat_session(session_id: str) -> dict[str, Any]:
 
 
 @app.delete("/api/chat/sessions/{session_id}")
-def api_delete_chat_session(session_id: str) -> dict[str, str]:
+def api_delete_chat_session(
+    session_id: str,
+    x_client_id: str | None = Header(default=None, alias="X-Client-Id"),
+) -> dict[str, str]:
+    cid = _resolve_client_id(x_client_id)
+    if not cid:
+        raise HTTPException(status_code=404, detail="Sesi chat tidak ditemukan.")
     with get_db() as conn:
-        conn.execute("DELETE FROM chat_sessions WHERE session_id = ?", (session_id,))
+        conn.execute(
+            "DELETE FROM chat_sessions WHERE session_id = ? AND client_id = ?",
+            (session_id, cid),
+        )
         conn.commit()
     return {"status": "deleted", "session_id": session_id}
 

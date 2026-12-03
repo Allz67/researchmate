@@ -136,7 +136,7 @@ def _get_topic_trend_context(topic_id: int | None) -> str:
     neighbors = [n["display_name"] for n in json.loads(row["neighbors_json"] or "[]")[:3]]
     return (
         f"Topik T{topic_id}: {row['display_name']} | Volume: {row['doc_count']} paper | "
-        f"Pertumbuhan 2024-2026 vs 2021-2023: {row['growth_rate_pct']:+.1f}% ({row['trend_status']}) | "
+        f"Pertumbuhan periode terbaru vs periode awal: {row['growth_rate_pct']:+.1f}% ({row['trend_status']}) | "
         f"Rata-rata sitasi: {row['avg_citations']} | Kata kunci c-TF-IDF: {row['keywords']} | "
         f"Topik tetangga terdekat: {', '.join(neighbors)}"
     )
@@ -146,6 +146,7 @@ def stream_rag_chat(
     message: str,
     mode: str = "qa",
     session_id: str | None = None,
+    client_id: str = "",
     topic_id: int | None = None,
     year_min: int | None = None,
     year_max: int | None = None,
@@ -154,7 +155,16 @@ def stream_rag_chat(
     top_k: int = 7,
 ) -> Iterator[str]:
     """Yield Server-Sent Events (SSE) payloads for live streaming RAG responses."""
+    cid = (client_id or "").strip()[:80]
     sid = session_id or str(uuid.uuid4())
+    # Prevent reusing a session owned by a different browser/client
+    if session_id:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT client_id FROM chat_sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        if row and (row["client_id"] or "") != cid:
+            sid = str(uuid.uuid4())
     pinned_ids = pinned_paper_ids or []
     topic_ctx = _get_topic_trend_context(topic_id)
     topic_hint = vector_store.resolve_topic_name(topic_id) if (topic_id is not None and topic_id >= 0) else ""
@@ -209,7 +219,10 @@ def stream_rag_chat(
             "doi": p["doi"],
             "oa_url": p["oa_url"],
             "topic_id": p["topic_id"],
-            "topic_display_name": p.get("topic_display_name", get_topic_display_name(p["topic_id"])),
+            "topic_display_name": p.get(
+                "topic_display_name",
+                vector_store.resolve_topic_name(p["topic_id"], p.get("topic_label", "")),
+            ),
             "cosine_sim": p.get("cosine_sim"),
             "hybrid_score": p.get("hybrid_score"),
             "is_pinned": bool(p.get("is_pinned", False)),
@@ -227,7 +240,7 @@ def stream_rag_chat(
             "Coba longgarkan filter topik/tahun atau ubah kata kunci pencarian."
         )
         yield sse("delta", {"text": empty_msg})
-        save_chat_turn(sid, mode, message, rewritten_query, empty_msg, [])
+        save_chat_turn(sid, mode, message, rewritten_query, empty_msg, [], client_id=cid)
         yield sse("done", {"session_id": sid, "model": GEMINI_CHAT_MODEL})
         return
 
@@ -286,5 +299,5 @@ def stream_rag_chat(
                 return
 
     final_answer = "".join(answer_parts).strip()
-    save_chat_turn(sid, mode, message, rewritten_query, final_answer, citations_payload, interaction_id)
+    save_chat_turn(sid, mode, message, rewritten_query, final_answer, citations_payload, interaction_id, client_id=cid)
     yield sse("done", {"session_id": sid, "model": used_model, "interaction_id": interaction_id})

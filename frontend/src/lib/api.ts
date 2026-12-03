@@ -219,8 +219,37 @@ export interface SyncStatusData {
   }[];
 }
 
+const CLIENT_ID_STORAGE_KEY = "researchmate_client_id";
+
+export function getOrCreateClientId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    let cid = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY)?.trim() || "";
+    if (!cid) {
+      cid =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `rm-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, cid);
+    }
+    return cid;
+  } catch {
+    return "";
+  }
+}
+
+function buildClientHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const cid = getOrCreateClientId();
+  if (cid) headers["X-Client-Id"] = cid;
+  return headers;
+}
+
 export async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
+  const res = await fetch(`${API_BASE}${path}`, {
+    cache: "no-store",
+    headers: buildClientHeaders(),
+  });
   if (!res.ok) {
     const txt = await res.text();
     throw new Error(`API ${res.status}: ${txt}`);
@@ -231,7 +260,7 @@ export async function apiGet<T>(path: string): Promise<T> {
 export async function apiJson<T>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: buildClientHeaders({ "Content-Type": "application/json" }),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
@@ -268,8 +297,8 @@ export async function streamRagChat(
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/chat/stream`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    headers: buildClientHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...payload, client_id: getOrCreateClientId() }),
   });
 
   if (!res.ok || !res.body) {
