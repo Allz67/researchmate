@@ -469,7 +469,7 @@ function ChatContent() {
                   <span className="text-[11px] font-semibold text-slate-500">
                     {topicId !== "all"
                       ? "Rekomendasi pertanyaan untuk topik terpilih"
-                      : "Rekomendasi dinamis dari tren riset terkini"}
+                      : "Rekomendasi pertanyaan dari tren riset terkini"}
                   </span>
                   <button
                     type="button"
@@ -478,7 +478,7 @@ function ChatContent() {
                     className="inline-flex items-center gap-1 rounded-full border border-[#e5dccb] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-[#2d5af7] hover:text-[#2d5af7] disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3 w-3 ${loadingSuggestions ? "animate-spin" : ""}`} />
-                    Acak rekomendasi
+                    Ganti rekomendasi
                   </button>
                 </div>
 
