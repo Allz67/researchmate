@@ -56,10 +56,10 @@ export default function FloatingChatWidget() {
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
+    <div className="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-2.5 sm:bottom-5 sm:right-5">
       {/* Expanded Mini Consultation Card */}
       {open && (
-        <div className="w-[340px] overflow-hidden rounded-3xl border-2 border-[#2d5af7]/25 bg-white shadow-2xl sm:w-[370px]">
+        <div className="w-[calc(100vw-2rem)] max-w-[370px] overflow-hidden rounded-3xl border-2 border-[#2d5af7]/25 bg-white shadow-2xl">
           <div className="flex items-center justify-between bg-[#2d5af7] px-5 py-3.5 text-white">
             <div className="flex items-center gap-2.5">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#fffbf4] p-1 shadow-xs">
@@ -113,7 +113,7 @@ export default function FloatingChatWidget() {
                   value={quickInput}
                   onChange={(e) => setQuickInput(e.target.value)}
                   placeholder="Tulis pertanyaanmu untuk Rema..."
-                  className="flex-1 rounded-xl border border-[#e3dac9] bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2d5af7] focus:outline-none"
+                  className="flex-1 rounded-xl border border-[#e3dac9] bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-[#2d5af7] focus:outline-none sm:text-xs"
                 />
                 <button
                   type="submit"

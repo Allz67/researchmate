@@ -101,14 +101,24 @@ h3,
   font-weight: 700;
 }
 .rag-markdown table {
+  display: block;
   width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
   margin: 0.9rem 0;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   background: #ffffff;
   border-radius: 0.75rem;
-  overflow: hidden;
   border: 1px solid #e2e8f0;
+}
+.rag-markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+.rag-markdown a {
+  overflow-wrap: anywhere;
 }
 .rag-markdown th {
   background: #eef2ff;

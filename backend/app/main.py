@@ -245,6 +245,7 @@ def api_search_papers(
         subfield=subfield,
         work_type=work_type,
         sort_by=sort_by,
+        translate_if_indonesian=True,
     )
 
 

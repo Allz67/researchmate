@@ -186,7 +186,7 @@ export default function HomePage() {
                   value={heroQuery}
                   onChange={(e) => setHeroQuery(e.target.value)}
                   placeholder="Cari topik, metode, atau ide riset... (mis. deteksi kanker, LLM)"
-                  className="w-full rounded-full bg-transparent py-2.5 pl-11 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                  className="w-full rounded-full bg-transparent py-2.5 pl-11 pr-3 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none sm:text-sm"
                 />
               </div>
               <button

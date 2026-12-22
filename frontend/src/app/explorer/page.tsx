@@ -28,6 +28,7 @@ interface SearchResult {
   total: number;
   mode: string;
   items: PaperItem[];
+  translated_query?: string | null;
 }
 
 function ExplorerContent() {
@@ -192,8 +193,8 @@ function ExplorerContent() {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Ketik topik, metode, atau permasalahan riset... (mis. deteksi phishing, federated learning, diagnosa MRI)"
-                className="w-full rounded-full bg-transparent py-2.5 pl-11 pr-4 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                placeholder="Ketik topik, metode, atau permasalahan riset... (mis. penyakit daun, deteksi phishing, federated learning)"
+                className="w-full rounded-full bg-transparent py-2.5 pl-11 pr-4 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none sm:text-sm"
               />
             </div>
             <button
@@ -208,7 +209,7 @@ function ExplorerContent() {
 
       {/* Clean White Filter Strip */}
       <section className="w-full border-b border-[#ece3d3] bg-white py-4">
-        <div className="mx-auto grid max-w-6xl gap-3 px-4 sm:grid-cols-2 sm:px-6 lg:grid-cols-5">
+        <div className="mx-auto grid max-w-6xl grid-cols-1 gap-3 px-4 sm:grid-cols-2 sm:px-6 lg:grid-cols-5">
           <div>
             <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#2d5af7]">
               <SlidersHorizontal className="h-3 w-3" /> Topik Penelitian
@@ -322,15 +323,49 @@ function ExplorerContent() {
               className="w-full rounded-xl border border-[#e6decb] bg-[#fffbf4] px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#2d5af7] focus:outline-none"
             >
               <option value="hybrid">Paling Direkomendasikan</option>
-              <option value="relevance">Paling Relevan</option>
-              <option value="citations">Paling Banyak Dikutip</option>
-              <option value="newest">Publikasi Terbaru</option>
+              <option value="newest">Terbaru</option>
+              <option value="citations">Sitasi Terbanyak</option>
             </select>
           </div>
         </div>
       </section>
 
       <div className="mx-auto max-w-6xl space-y-5 px-4 py-7 sm:px-6">
+        {/* Concise transparency strip explaining the active sort order & cross-lingual query match */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#ece3d3] bg-white/80 px-4 py-2.5 text-xs text-slate-600">
+          <span>
+            {sortBy === "hybrid" && debouncedQuery.trim() ? (
+              <>
+                <strong className="font-semibold text-[#2d5af7]">Paling Direkomendasikan:</strong>{" "}
+                kombinasi <strong>74% relevansi makna</strong>, <strong>16% dampak sitasi</strong>, dan{" "}
+                <strong>10% keterbaruan tahun</strong>.
+              </>
+            ) : sortBy === "hybrid" ? (
+              <>
+                <strong className="font-semibold text-[#2d5af7]">Paling Direkomendasikan:</strong>{" "}
+                diurutkan berdasarkan <strong>jumlah sitasi tertinggi</strong> dan{" "}
+                <strong>tahun terbit terbaru</strong> (ketik kata kunci untuk mengaktifkan skor hibrida 74/16/10).
+              </>
+            ) : sortBy === "newest" ? (
+              <>
+                <strong className="font-semibold text-[#2d5af7]">Terbaru:</strong>{" "}
+                diurutkan dari <strong>tahun terbit paling mutakhir</strong>
+                {debouncedQuery.trim() ? " dengan tetap menjaga relevansi terhadap kata kunci." : "."}
+              </>
+            ) : (
+              <>
+                <strong className="font-semibold text-[#2d5af7]">Sitasi Terbanyak:</strong>{" "}
+                diurutkan dari <strong>jumlah kutipan tertinggi</strong>
+                {debouncedQuery.trim() ? " dengan tetap menjaga relevansi terhadap kata kunci." : "."}
+              </>
+            )}
+          </span>
+          {result.translated_query && (
+            <span className="inline-flex items-center rounded-full bg-[#eef2ff] px-3 py-1 text-[11px] font-medium text-[#2d5af7]">
+              Lintas bahasa ID→EN: &ldquo;{result.translated_query}&rdquo;
+            </span>
+          )}
+        </div>
 
         {/* Results List */}
         {loading ? (
@@ -495,7 +530,7 @@ function ExplorerContent() {
 
         {/* Floating Pinned Tray (Solid #2d5af7) */}
         {pinned.length > 0 && (
-          <div className="sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#2d5af7] px-5 py-3.5 text-white shadow-2xl">
+          <div className="sticky bottom-3 z-30 flex flex-col justify-between gap-3 rounded-2xl bg-[#2d5af7] px-4 py-3.5 text-white shadow-2xl sm:bottom-4 sm:flex-row sm:flex-wrap sm:items-center sm:px-5">
             <div className="flex items-center gap-3 text-xs">
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#f65c02] font-mono text-sm font-extrabold text-white">
                 {pinned.length}

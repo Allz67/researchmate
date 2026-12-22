@@ -86,7 +86,7 @@ export default function PaperDetailModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-[#ebe4d6] bg-[#fffbf4] p-6 shadow-2xl"
+        className="max-h-[90dvh] w-full max-w-3xl overflow-y-auto overscroll-contain rounded-2xl border border-[#ebe4d6] bg-[#fffbf4] p-4 shadow-2xl sm:rounded-3xl sm:p-6"
       >
         {loading ? (
           <div className="space-y-4">

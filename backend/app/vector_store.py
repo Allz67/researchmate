@@ -38,6 +38,8 @@ from .config import (
     CHROMA_TENANT,
     DATA_DIR,
     ENABLE_LOCAL_SBERT,
+    GEMINI_API_KEY,
+    GEMINI_FAST_MODEL,
     HF_TOKEN,
     LOW_MEMORY_MODE,
     OUTLIER_COSINE_THRESHOLD,
@@ -80,6 +82,10 @@ class ResearchVectorStore:
         self._hf_cooldown_until: float = 0.0
         self._query_emb_cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._query_emb_cache_max: int = 128
+        self._query_tr_cache: OrderedDict[str, str] = OrderedDict()
+        self._query_tr_cache_max: int = 256
+        self._gemini_client: Any = None
+        self._gemini_tr_cooldown_until: float = 0.0
 
     # ------------------------------------------------------------------
     # ChromaDB Lifecycle
@@ -713,6 +719,94 @@ class ResearchVectorStore:
             "items": items,
         }
 
+    @staticmethod
+    def _looks_indonesian(text: str) -> bool:
+        """Fast heuristic to detect Indonesian or mixed ID-EN search queries without an LLM call."""
+        tokens = [t.lower() for t in "".join(ch if ch.isalnum() else " " for ch in text).split() if len(t) >= 2]
+        if not tokens:
+            return False
+        id_markers = {
+            "dan", "yang", "untuk", "dari", "pada", "dengan", "atau", "dalam", "bisa", "apa",
+            "bagaimana", "tentang", "terhadap", "menggunakan", "berbasis", "melalui", "secara",
+            "deteksi", "pendeteksian", "klasifikasi", "prediksi", "analisis", "perbandingan",
+            "pengaruh", "peningkatan", "pengembangan", "penerapan", "pemanfaatan", "penggunaan",
+            "pengolahan", "pengenalan", "pencarian", "pemetaan", "rekomendasi", "ringkasan",
+            "penyakit", "daun", "tanaman", "hama", "padi", "kanker", "otak", "jantung",
+            "diagnosa", "kesehatan", "medis", "pasien", "tidur", "stres", "emosi", "wajah",
+            "gambar", "citra", "suara", "bahasa", "teks", "berita", "hoaks", "sentimen",
+            "komentar", "ujaran", "kebencian", "perundungan", "keamanan", "jaringan", "serangan",
+            "penipuan", "keuangan", "perbankan", "kecerdasan", "buatan",
+            "pembelajaran", "mesin", "awan", "komputasi", "terdistribusi", "privasi",
+            "otomatis", "cerdas", "perangkat", "lunak", "rantai", "pasok", "cuaca", "banjir",
+            "pendidikan", "siswa", "mahasiswa", "guru", "sekolah", "kuliah", "terbaru", "riset",
+            "penelitian", "metode", "algoritma", "pelanggan", "transaksi", "kendaraan", "lalu",
+            "lintas", "laut", "bawah", "sampah", "energi", "daya", "suhu", "udara", "kualitas",
+            "optimasi", "jadwal", "penjadwalan", "pengguna", "kepercayaan", "etika",
+        }
+        if any(t in id_markers for t in tokens):
+            if len(tokens) == 1 and tokens[0] in {"riset"}:
+                return True
+            return True
+        # Check common Indonesian derivational affixes (skip short words & common English endings)
+        en_endings = ("tion", "sion", "ment", "ness", "able", "ible", "ing", "ed", "al", "ic", "ous", "ive", "ity", "ize", "ise", "ery", "ary")
+        for t in tokens:
+            if len(t) >= 7 and not t.endswith(en_endings):
+                if (t.startswith(("peng", "peny", "pem", "pen", "per")) and t.endswith("an")) or (t.startswith("ke") and t.endswith("an")):
+                    return True
+                if t.startswith(("meng", "meny", "mem", "men")) and t.endswith(("kan", "i")):
+                    return True
+        return False
+
+    def _translate_search_query_id_to_en(self, query: str) -> str | None:
+        """Translate Indonesian search query to crisp English academic keywords (cached, fast fallback)."""
+        q_norm = query.strip()
+        if not q_norm or not GEMINI_API_KEY or not self._looks_indonesian(q_norm):
+            return None
+        key = q_norm.lower()
+        with self._lock:
+            cached = self._query_tr_cache.get(key)
+            if cached is not None:
+                self._query_tr_cache.move_to_end(key)
+                return cached if cached.lower() != key else None
+        if time.monotonic() < self._gemini_tr_cooldown_until:
+            return None
+        try:
+            if self._gemini_client is None:
+                from google import genai
+
+                with self._lock:
+                    if self._gemini_client is None:
+                        self._gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+            prompt = (
+                "Translate this Indonesian Computer Science search query into a concise English academic "
+                "search phrase (2 to 10 keywords) matching paper titles and abstracts. "
+                "Preserve technical acronyms (e.g., YOLO, MRI, LLM, DDoS). "
+                "Return ONLY the English keywords with no quotes, punctuation, or explanation."
+            )
+            t0 = time.perf_counter()
+            inter = self._gemini_client.interactions.create(
+                model=GEMINI_FAST_MODEL,
+                system_instruction=prompt,
+                input=q_norm,
+                generation_config={"max_output_tokens": 40},
+                store=False,
+            )
+            tr = (inter.output_text or "").strip().strip('"').strip("'").splitlines()[0].strip()
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            if dt_ms >= 1000.0:
+                logger.info("search_query_translate_ms=%.1f len=%d", dt_ms, len(q_norm))
+            if len(tr) >= 2:
+                with self._lock:
+                    self._query_tr_cache[key] = tr
+                    self._query_tr_cache.move_to_end(key)
+                    while len(self._query_tr_cache) > self._query_tr_cache_max:
+                        self._query_tr_cache.popitem(last=False)
+                return tr if tr.lower() != key else None
+            return None
+        except Exception:
+            self._gemini_tr_cooldown_until = time.monotonic() + 30.0
+            return None
+
     def search_papers(
         self,
         query: str = "",
@@ -724,6 +818,7 @@ class ResearchVectorStore:
         subfield: str | None = None,
         work_type: str | None = None,
         sort_by: str = "hybrid",
+        translate_if_indonesian: bool = False,
     ) -> dict[str, Any]:
         """Hybrid semantic search backed by ChromaDB + SQLite filtered browse."""
         clauses: list[str] = []
@@ -772,9 +867,22 @@ class ResearchVectorStore:
                 items.append(p)
             return {"total": int(total), "mode": "browse", "items": items}
 
+        # Optional cross-lingual ID -> EN query translation for Explorer so Indonesian queries match English papers
+        translated_query: str | None = None
+        q_effective = q_clean
+        if translate_if_indonesian:
+            translated_query = self._translate_search_query_id_to_en(q_clean)
+            if translated_query:
+                q_effective = translated_query
+
+        def _attach_meta(res: dict[str, Any]) -> dict[str, Any]:
+            if translated_query:
+                res["translated_query"] = translated_query
+            return res
+
         # Cloud zero-RAM mode (HF Inference API -> ChromaDB) or non-blocking fallback while local SBERT warms up
         if not ENABLE_LOCAL_SBERT:
-            hf_vecs = self._encode_via_hf_api([q_clean])
+            hf_vecs = self._encode_via_hf_api([q_effective])
             if hf_vecs is not None:
                 chroma_res = self._query_chroma_hybrid(
                     q_vec=hf_vecs[0],
@@ -789,18 +897,22 @@ class ResearchVectorStore:
                     mode_label="chromadb_hf_semantic",
                 )
                 if chroma_res is not None:
-                    return chroma_res
-            return self._pseudo_semantic_fallback(
-                q_clean, where_sql, params, top_k, offset, sort_by, topic_id, year_min, year_max, subfield, work_type
+                    return _attach_meta(chroma_res)
+            return _attach_meta(
+                self._pseudo_semantic_fallback(
+                    q_effective, where_sql, params, top_k, offset, sort_by, topic_id, year_min, year_max, subfield, work_type
+                )
             )
 
         if self._sbert_model is None:
-            return self._pseudo_semantic_fallback(
-                q_clean, where_sql, params, top_k, offset, sort_by, topic_id, year_min, year_max, subfield, work_type
+            return _attach_meta(
+                self._pseudo_semantic_fallback(
+                    q_effective, where_sql, params, top_k, offset, sort_by, topic_id, year_min, year_max, subfield, work_type
+                )
             )
 
         try:
-            q_vec = self.encode([q_clean])[0]
+            q_vec = self.encode([q_effective])[0]
             # Primary path: ChromaDB HNSW cosine query
             chroma_res = self._query_chroma_hybrid(
                 q_vec=q_vec,
@@ -815,13 +927,17 @@ class ResearchVectorStore:
                 mode_label="chromadb_semantic",
             )
             if chroma_res is not None:
-                return chroma_res
+                return _attach_meta(chroma_res)
 
             # Fallback path: NumPy exact cosine matrix
-            return self._numpy_cosine_search(q_vec, where_sql, params, top_k, offset, sort_by, "semantic")
+            return _attach_meta(
+                self._numpy_cosine_search(q_vec, where_sql, params, top_k, offset, sort_by, "semantic")
+            )
         except Exception:
-            return self._pseudo_semantic_fallback(
-                q_clean, where_sql, params, top_k, offset, sort_by, topic_id, year_min, year_max, subfield, work_type
+            return _attach_meta(
+                self._pseudo_semantic_fallback(
+                    q_effective, where_sql, params, top_k, offset, sort_by, topic_id, year_min, year_max, subfield, work_type
+                )
             )
 
     def _numpy_cosine_search(
