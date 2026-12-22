@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
+import threading
+import time
 import uuid
 from typing import Any, Iterator
 
@@ -12,11 +16,20 @@ from .config import GEMINI_API_KEY, GEMINI_CHAT_MODEL, GEMINI_FAST_MODEL, get_to
 from .database import get_db, save_chat_turn, serialize_paper_row
 from .vector_store import vector_store
 
+logger = logging.getLogger("researchmate.rag")
+_GEMINI_CLIENT: genai.Client | None = None
+_GEMINI_CLIENT_LOCK = threading.Lock()
+
 
 def _make_gemini_client() -> genai.Client:
+    global _GEMINI_CLIENT
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY belum dikonfigurasi di file .env.")
-    return genai.Client(api_key=GEMINI_API_KEY)
+    if _GEMINI_CLIENT is None:
+        with _GEMINI_CLIENT_LOCK:
+            if _GEMINI_CLIENT is None:
+                _GEMINI_CLIENT = genai.Client(api_key=GEMINI_API_KEY)
+    return _GEMINI_CLIENT
 
 
 def _rewrite_query_for_retrieval(client: genai.Client, user_query: str, topic_hint: str = "") -> str:
@@ -142,6 +155,44 @@ def _get_topic_trend_context(topic_id: int | None) -> str:
     )
 
 
+def _validate_and_sanitize_citations(answer: str, max_index: int) -> tuple[str, dict[str, Any]]:
+    """Verify inline citation indices [n] against retrieved top-m range (1..max_index) to prevent phantom citations."""
+    # Ignore markdown hyperlinks [label](url) when scanning numeric citations
+    cleaned_scan = re.sub(r"\[[^\]]+\]\([^)]+\)", "", answer)
+    found: list[int] = []
+    for match in re.finditer(r"\[(\d+(?:\s*,\s*\d+)*)\]", cleaned_scan):
+        for part in match.group(1).split(","):
+            part = part.strip()
+            if part.isdigit():
+                found.append(int(part))
+
+    unique_cited = sorted(set(found))
+    valid_cited = [n for n in unique_cited if 1 <= n <= max_index]
+    invalid_cited = [n for n in unique_cited if n < 1 or n > max_index]
+
+    sanitized = answer
+    if invalid_cited:
+        def _filter_group(m: re.Match[str]) -> str:
+            parts = [p.strip() for p in m.group(1).split(",") if p.strip().isdigit()]
+            kept = [p for p in parts if 1 <= int(p) <= max_index]
+            return f"[{', '.join(kept)}]" if kept else ""
+
+        # Strip out-of-range numeric citation markers while preserving valid indices and markdown links
+        sanitized = re.sub(r"\[(\d+(?:\s*,\s*\d+)*)\](?!\()", _filter_group, answer)
+        sanitized = re.sub(r"[ \t]{2,}", " ", sanitized)
+        sanitized = re.sub(r" +([.,;:])", r"\1", sanitized).strip()
+
+    validity_rate = round(len(valid_cited) / len(unique_cited), 4) if unique_cited else 1.0
+    audit = {
+        "cited_indices": unique_cited,
+        "valid_cited_indices": valid_cited,
+        "invalid_cited_indices": invalid_cited,
+        "phantom_citation_count": len(invalid_cited),
+        "citation_validity_rate": validity_rate,
+    }
+    return sanitized, audit
+
+
 def stream_rag_chat(
     message: str,
     mode: str = "qa",
@@ -179,10 +230,13 @@ def stream_rag_chat(
         return
 
     # 1. Cross-lingual query rewriting (Indonesian -> crisp English scientific query)
+    t_rag_start = time.perf_counter()
     rewritten_query = _rewrite_query_for_retrieval(client, message, topic_hint=topic_hint)
+    rewrite_ms = (time.perf_counter() - t_rag_start) * 1000.0
     yield sse("meta", {"session_id": sid, "rewritten_query": rewritten_query, "mode": mode})
 
     # 2. Retrieve papers (pinned papers first + hybrid semantic retrieval)
+    t_ret = time.perf_counter()
     pinned_papers = _fetch_pinned_papers(pinned_ids)
     seen_ids = {p["openalex_id"] for p in pinned_papers}
 
@@ -205,6 +259,7 @@ def stream_rag_chat(
                 seen_ids.add(p["openalex_id"])
             if len(retrieved) >= top_k:
                 break
+    retrieve_ms = (time.perf_counter() - t_ret) * 1000.0
 
     citations_payload = [
         {
@@ -257,6 +312,7 @@ def stream_rag_chat(
     answer_parts: list[str] = []
     used_model = GEMINI_CHAT_MODEL
     interaction_id: str | None = None
+    first_token_ms: float | None = None
 
     # Deduplicated fallback model chain so momentary 503/429 never stalls the user
     fallback_models = list(dict.fromkeys([GEMINI_CHAT_MODEL, "gemini-3.1-flash-lite", "gemini-4-hydrogen"]))
@@ -282,6 +338,8 @@ def stream_rag_chat(
                     if delta is not None and getattr(delta, "type", "") == "text":
                         chunk = getattr(delta, "text", "") or ""
                         if chunk:
+                            if first_token_ms is None:
+                                first_token_ms = (time.perf_counter() - t_rag_start) * 1000.0
                             answer_parts.append(chunk)
                             yield sse("delta", {"text": chunk})
             break
@@ -298,6 +356,26 @@ def stream_rag_chat(
                 yield sse("error", {"message": friendly})
                 return
 
-    final_answer = "".join(answer_parts).strip()
+    raw_answer = "".join(answer_parts).strip()
+    final_answer, citation_audit = _validate_and_sanitize_citations(raw_answer, len(citations_payload))
     save_chat_turn(sid, mode, message, rewritten_query, final_answer, citations_payload, interaction_id, client_id=cid)
-    yield sse("done", {"session_id": sid, "model": used_model, "interaction_id": interaction_id})
+    total_ms = (time.perf_counter() - t_rag_start) * 1000.0
+    logger.info(
+        "rag_turn mode=%s model=%s rewrite_ms=%.1f retrieve_ms=%.1f ttft_ms=%.1f total_ms=%.1f citations=%d",
+        mode,
+        used_model,
+        rewrite_ms,
+        retrieve_ms,
+        first_token_ms or -1.0,
+        total_ms,
+        len(citations_payload),
+    )
+    yield sse(
+        "done",
+        {
+            "session_id": sid,
+            "model": used_model,
+            "interaction_id": interaction_id,
+            "citation_audit": citation_audit,
+        },
+    )

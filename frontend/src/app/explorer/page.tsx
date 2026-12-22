@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Search,
@@ -36,12 +36,15 @@ function ExplorerContent() {
   const { pinned, isPinned, togglePin, clearPins } = usePinnedPapers();
 
   const [query, setQuery] = useState(searchParams.get("q") || "");
+  const [debouncedQuery, setDebouncedQuery] = useState(searchParams.get("q") || "");
   const [topicId, setTopicId] = useState<string>(searchParams.get("topic_id") || "all");
   const [subfield, setSubfield] = useState<string>("all");
   const [workType, setWorkType] = useState<string>("all");
   const currentYear = new Date().getFullYear();
-  const [yearMin, setYearMin] = useState<number>(2021);
-  const [yearMax, setYearMax] = useState<number>(Math.max(2026, currentYear));
+  const defaultYearMin = 2021;
+  const defaultYearMax = Math.max(2026, currentYear);
+  const [yearMin, setYearMin] = useState<number>(defaultYearMin);
+  const [yearMax, setYearMax] = useState<number>(defaultYearMax);
   const [sortBy, setSortBy] = useState<string>("hybrid");
   const [page, setPage] = useState<number>(0);
 
@@ -50,55 +53,94 @@ function ExplorerContent() {
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
 
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef<number>(0);
+
   const PAGE_SIZE = 15;
 
   const availableYears =
     filters?.years && filters.years.length > 0
       ? filters.years
-      : Array.from({ length: Math.max(2026, currentYear) - 2021 + 1 }, (_, i) => 2021 + i);
+      : Array.from({ length: defaultYearMax - defaultYearMin + 1 }, (_, i) => defaultYearMin + i);
+
+  const effectiveYearMinBound = availableYears[0];
+  const effectiveYearMaxBound = availableYears[availableYears.length - 1];
 
   useEffect(() => {
-    apiGet<FilterOptions>("/api/filters")
+    if (debouncedQuery === query) return;
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query);
+      setPage(0);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [query, debouncedQuery]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet<FilterOptions>("/api/filters", controller.signal)
       .then((f) => {
         setFilters(f);
         if (f.years && f.years.length > 0) {
-          setYearMin(f.years[0]);
-          setYearMax(f.years[f.years.length - 1]);
+          const nextMin = f.years[0];
+          const nextMax = f.years[f.years.length - 1];
+          setYearMin((prev) => (prev === nextMin ? prev : nextMin));
+          setYearMax((prev) => (prev === nextMax ? prev : nextMax));
         }
       })
       .catch(() => { });
+    return () => controller.abort();
   }, []);
 
   const runSearch = useCallback(
-    async (pageIdx: number) => {
+    async (pageIdx: number, overrideQuery?: string) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const mySeq = ++reqSeqRef.current;
+
       setLoading(true);
+      const qVal = (overrideQuery ?? debouncedQuery).trim();
       const params = new URLSearchParams({
-        q: query.trim(),
+        q: qVal,
         sort_by: sortBy,
         limit: String(PAGE_SIZE),
         offset: String(pageIdx * PAGE_SIZE),
-        year_min: String(yearMin),
-        year_max: String(yearMax),
       });
+      // Omit redundant full-range year bounds so backend ChromaDB skips scanning all 30k metadata rows
+      if (yearMin > effectiveYearMinBound) params.set("year_min", String(yearMin));
+      if (yearMax < effectiveYearMaxBound) params.set("year_max", String(yearMax));
       if (topicId !== "all") params.set("topic_id", topicId);
       if (subfield !== "all") params.set("subfield", subfield);
       if (workType !== "all") params.set("work_type", workType);
 
       try {
-        const res = await apiGet<SearchResult>(`/api/papers/search?${params.toString()}`);
-        setResult(res);
-      } catch {
-        setResult({ total: 0, mode: "error", items: [] });
+        const res = await apiGet<SearchResult>(`/api/papers/search?${params.toString()}`, controller.signal);
+        if (mySeq === reqSeqRef.current) {
+          setResult(res);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (mySeq === reqSeqRef.current) {
+          setResult({ total: 0, mode: "error", items: [] });
+        }
       } finally {
-        setLoading(false);
+        if (mySeq === reqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [query, topicId, subfield, workType, yearMin, yearMax, sortBy]
+    [debouncedQuery, topicId, subfield, workType, yearMin, yearMax, sortBy, effectiveYearMinBound, effectiveYearMaxBound]
   );
 
   useEffect(() => {
     runSearch(page);
   }, [runSearch, page]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const openPaperDetail = (openalexId: string) => {
     setSelectedPaperId(openalexId);
@@ -106,8 +148,16 @@ function ExplorerContent() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setPage(0);
-    runSearch(0);
+    const trimmed = query.trim();
+    const queryChanged = debouncedQuery !== query;
+    if (queryChanged) {
+      setDebouncedQuery(query);
+    }
+    if (page !== 0) {
+      setPage(0);
+    } else if (!queryChanged) {
+      runSearch(0, trimmed);
+    }
   };
 
   return (

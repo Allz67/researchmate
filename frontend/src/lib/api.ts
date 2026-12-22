@@ -238,17 +238,24 @@ export function getOrCreateClientId(): string {
   }
 }
 
-function buildClientHeaders(extra?: Record<string, string>): Record<string, string> {
+function needsClientId(path: string): boolean {
+  return path.startsWith("/api/chat");
+}
+
+function buildClientHeaders(path: string, extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = { ...(extra || {}) };
-  const cid = getOrCreateClientId();
-  if (cid) headers["X-Client-Id"] = cid;
+  if (needsClientId(path)) {
+    const cid = getOrCreateClientId();
+    if (cid) headers["X-Client-Id"] = cid;
+  }
   return headers;
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
+export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     cache: "no-store",
-    headers: buildClientHeaders(),
+    headers: buildClientHeaders(path),
+    signal,
   });
   if (!res.ok) {
     const txt = await res.text();
@@ -260,7 +267,7 @@ export async function apiGet<T>(path: string): Promise<T> {
 export async function apiJson<T>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
-    headers: buildClientHeaders({ "Content-Type": "application/json" }),
+    headers: buildClientHeaders(path, { "Content-Type": "application/json" }),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
@@ -297,7 +304,7 @@ export async function streamRagChat(
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/chat/stream`, {
     method: "POST",
-    headers: buildClientHeaders({ "Content-Type": "application/json" }),
+    headers: buildClientHeaders("/api/chat/stream", { "Content-Type": "application/json" }),
     body: JSON.stringify({ ...payload, client_id: getOrCreateClientId() }),
   });
 

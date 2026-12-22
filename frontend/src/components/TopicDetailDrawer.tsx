@@ -52,11 +52,18 @@ export default function TopicDetailDrawer({ topicId, onClose, onSelectTopic }: P
       setData(null);
       return;
     }
+    const controller = new AbortController();
     setLoading(true);
-    apiGet<TopicDetailData>(`/api/topics/${topicId}`)
+    apiGet<TopicDetailData>(`/api/topics/${topicId}`, controller.signal)
       .then((res) => setData(res))
-      .catch(() => setData(null))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setData(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [topicId]);
 
   if (topicId === null) return null;

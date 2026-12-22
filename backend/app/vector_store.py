@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import math
 import os
 import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("researchmate.vector_store")
 
 
 def _to_chroma_safe_path(p: Path) -> str:
@@ -64,6 +69,18 @@ class ResearchVectorStore:
         self._chroma_mode: str = "uninitialized"
         self._chroma_error: str | None = None
 
+        # Lightweight caches & HTTP client reuse (avoids redundant col.count(), TLS handshakes & HF stalls)
+        self._chroma_count_cache: int | None = None
+        self._chroma_count_ts: float = 0.0
+        self._chroma_count_ttl_sec: float = 120.0
+        self._year_bounds_cache: tuple[int, int] | None = None
+        self._year_bounds_ts: float = 0.0
+        self._year_bounds_ttl_sec: float = 300.0
+        self._http_session: Any = None
+        self._hf_cooldown_until: float = 0.0
+        self._query_emb_cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._query_emb_cache_max: int = 128
+
     # ------------------------------------------------------------------
     # ChromaDB Lifecycle
     # ------------------------------------------------------------------
@@ -99,21 +116,59 @@ class ResearchVectorStore:
                     metadata={"hnsw:space": "cosine"},
                 )
                 self._chroma_error = None
+                self._chroma_count_cache = None
+                self._chroma_count_ts = 0.0
                 return self._chroma_collection
             except Exception as exc:
                 self._chroma_error = str(exc)
                 self._chroma_mode = "numpy_fallback"
                 self._chroma_collection = None
+                self._chroma_count_cache = 0
+                self._chroma_count_ts = time.monotonic()
                 return None
 
-    def get_chroma_count(self) -> int:
+    def get_chroma_count(self, force_refresh: bool = False) -> int:
         col = self._chroma_collection
         if col is None:
             return 0
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and self._chroma_count_cache is not None
+            and (now - self._chroma_count_ts) < self._chroma_count_ttl_sec
+        ):
+            return self._chroma_count_cache
         try:
-            return int(col.count())
+            count = int(col.count())
+            with self._lock:
+                self._chroma_count_cache = count
+                self._chroma_count_ts = time.monotonic()
+            return count
         except Exception:
-            return 0
+            return self._chroma_count_cache if self._chroma_count_cache is not None else 0
+
+    def invalidate_metadata_caches(self) -> None:
+        with self._lock:
+            self._chroma_count_cache = None
+            self._chroma_count_ts = 0.0
+            self._year_bounds_cache = None
+            self._year_bounds_ts = 0.0
+
+    def _get_year_bounds(self) -> tuple[int, int]:
+        now = time.monotonic()
+        if self._year_bounds_cache is not None and (now - self._year_bounds_ts) < self._year_bounds_ttl_sec:
+            return self._year_bounds_cache
+        try:
+            with get_db() as conn:
+                row = conn.execute("SELECT MIN(publication_year), MAX(publication_year) FROM papers").fetchone()
+            lo = int(row[0]) if row and row[0] is not None else 2021
+            hi = int(row[1]) if row and row[1] is not None else 2026
+            with self._lock:
+                self._year_bounds_cache = (lo, hi)
+                self._year_bounds_ts = time.monotonic()
+            return lo, hi
+        except Exception:
+            return 2021, 2026
 
     def get_backend_name(self) -> str:
         if self._chroma_collection is not None and self.get_chroma_count() > 0:
@@ -152,20 +207,39 @@ class ResearchVectorStore:
     # ------------------------------------------------------------------
     # SBERT Encoder (Local PyTorch OR Zero-RAM Hugging Face Inference API)
     # ------------------------------------------------------------------
+    def _get_http_session(self) -> Any:
+        if self._http_session is None:
+            import requests
+
+            self._http_session = requests.Session()
+        return self._http_session
+
     def _encode_via_hf_api(self, texts: list[str]) -> np.ndarray | None:
         if not HF_TOKEN or not texts:
             return None
+        now = time.monotonic()
+        if len(texts) == 1:
+            key = texts[0].strip().lower()
+            with self._lock:
+                cached = self._query_emb_cache.get(key)
+                if cached is not None:
+                    self._query_emb_cache.move_to_end(key)
+                    return cached.reshape(1, -1)
+        if now < self._hf_cooldown_until:
+            return None
         try:
-            import requests
-
+            session = self._get_http_session()
             url = f"https://router.huggingface.co/hf-inference/models/{SBERT_MODEL_NAME}/pipeline/feature-extraction"
-            resp = requests.post(
+            # wait_for_model=False avoids stalling worker threads when HF cold-starts; falls back cleanly to FTS5 centroid
+            resp = session.post(
                 url,
                 headers={"Authorization": f"Bearer {HF_TOKEN}"},
-                json={"inputs": texts, "options": {"wait_for_model": True}},
-                timeout=12,
+                json={"inputs": texts, "options": {"wait_for_model": False}},
+                timeout=5,
             )
             if resp.status_code != 200:
+                if resp.status_code in (401, 403, 429, 500, 502, 503, 504):
+                    self._hf_cooldown_until = time.monotonic() + (60.0 if resp.status_code in (401, 403, 429) else 25.0)
                 return None
             arr = np.asarray(resp.json(), dtype=np.float32)
             if arr.ndim == 1:
@@ -175,8 +249,17 @@ class ResearchVectorStore:
             if arr.shape[0] != len(texts) or arr.shape[1] != 768:
                 return None
             norms = np.linalg.norm(arr, axis=1, keepdims=True)
-            return arr / np.maximum(norms, 1e-12)
+            out = arr / np.maximum(norms, 1e-12)
+            if len(texts) == 1:
+                key = texts[0].strip().lower()
+                with self._lock:
+                    self._query_emb_cache[key] = out[0]
+                    self._query_emb_cache.move_to_end(key)
+                    while len(self._query_emb_cache) > self._query_emb_cache_max:
+                        self._query_emb_cache.popitem(last=False)
+            return out
         except Exception:
+            self._hf_cooldown_until = time.monotonic() + 30.0
             return None
 
     def get_encoder(self) -> Any:
@@ -308,6 +391,9 @@ class ResearchVectorStore:
         new_vecs = new_vecs / np.maximum(norms, 1e-12)
 
         with self._lock:
+            if LOW_MEMORY_MODE:
+                # Avoid loading full 88+ MB vectors.npy into RAM in low-memory cloud mode
+                return list(range(len(new_vecs)))
             if self.vectors is None and self.vectors_path.exists():
                 self.vectors = np.load(self.vectors_path).astype(np.float32)
             start_idx = 0 if self.vectors is None else len(self.vectors)
@@ -370,6 +456,10 @@ class ResearchVectorStore:
             return 0
         with self._lock:
             col.upsert(ids=ids, embeddings=emb_list, documents=docs, metadatas=metas)
+            self._chroma_count_cache = None
+            self._chroma_count_ts = 0.0
+            self._year_bounds_cache = None
+            self._year_bounds_ts = 0.0
         return len(ids)
 
     def update_topics_in_chroma(self, openalex_ids: list[str], new_topic_id: int) -> None:
@@ -483,8 +573,8 @@ class ResearchVectorStore:
     # ------------------------------------------------------------------
     # Hybrid Semantic Search via ChromaDB
     # ------------------------------------------------------------------
-    @staticmethod
     def _build_chroma_where(
+        self,
         topic_id: int | None,
         year_min: int | None,
         year_max: int | None,
@@ -494,10 +584,13 @@ class ResearchVectorStore:
         conds: list[dict[str, Any]] = []
         if topic_id is not None:
             conds.append({"topic_id": {"$eq": int(topic_id)}})
-        if year_min is not None:
-            conds.append({"publication_year": {"$gte": int(year_min)}})
-        if year_max is not None:
-            conds.append({"publication_year": {"$lte": int(year_max)}})
+        if year_min is not None or year_max is not None:
+            corpus_min_y, corpus_max_y = self._get_year_bounds()
+            # Skip redundant year bounds that match the entire corpus — avoids 30k-row EAV metadata scan in ChromaDB
+            if year_min is not None and int(year_min) > corpus_min_y:
+                conds.append({"publication_year": {"$gte": int(year_min)}})
+            if year_max is not None and int(year_max) < corpus_max_y:
+                conds.append({"publication_year": {"$lte": int(year_max)}})
         if subfield and subfield != "all":
             conds.append({"primary_subfield": {"$eq": subfield}})
         if work_type and work_type != "all":
@@ -533,6 +626,7 @@ class ResearchVectorStore:
         fetch_n = min(total_indexed, max(offset + top_k + 80, 140))
 
         try:
+            t_chroma = time.perf_counter()
             q_kwargs: dict[str, Any] = {
                 "query_embeddings": [q_vec.astype(np.float32).tolist()],
                 "n_results": fetch_n,
@@ -541,6 +635,7 @@ class ResearchVectorStore:
             if where_filter is not None:
                 q_kwargs["where"] = where_filter
             res = col.query(**q_kwargs)
+            chroma_ms = (time.perf_counter() - t_chroma) * 1000.0
         except Exception:
             return None
 
@@ -550,6 +645,7 @@ class ResearchVectorStore:
         if not res_ids:
             return {"total": 0, "mode": mode_label, "items": []}
 
+        t_rerank = time.perf_counter()
         cos_scores = np.array([max(0.0, 1.0 - float(d)) for d in res_dists], dtype=np.float32)
         cand_cits = np.array([int((m or {}).get("cited_by_count", 0)) for m in res_metas], dtype=np.float32)
         cand_yrs = np.array([int((m or {}).get("publication_year", 2021)) for m in res_metas], dtype=np.float32)
@@ -570,6 +666,7 @@ class ResearchVectorStore:
 
         relevant_count = int((cos_scores >= 0.30).sum())
         order = np.argsort(rank_key)[::-1][offset : offset + top_k]
+        rerank_ms = (time.perf_counter() - t_rerank) * 1000.0
         if len(order) == 0:
             return {"total": relevant_count, "mode": mode_label, "items": []}
 
@@ -579,12 +676,23 @@ class ResearchVectorStore:
             for i in order
         }
 
+        t_sql = time.perf_counter()
         placeholders = ",".join("?" for _ in selected_ids)
         with get_db() as conn:
             rows = conn.execute(
                 f"SELECT * FROM papers WHERE openalex_id IN ({placeholders})",
                 selected_ids,
             ).fetchall()
+        sqlite_ms = (time.perf_counter() - t_sql) * 1000.0
+        if chroma_ms >= 500.0 or sqlite_ms >= 300.0:
+            logger.warning(
+                "slow_chroma_hybrid mode=%s filtered=%s chroma_ms=%.1f rerank_ms=%.2f sqlite_ms=%.1f",
+                mode_label,
+                where_filter is not None,
+                chroma_ms,
+                rerank_ms,
+                sqlite_ms,
+            )
 
         row_by_id = {str(r["openalex_id"]): r for r in rows}
         items = []
@@ -727,6 +835,9 @@ class ResearchVectorStore:
         mode_label: str,
     ) -> dict[str, Any]:
         with self._lock:
+            if LOW_MEMORY_MODE:
+                # Avoid loading full 88+ MB vectors.npy into RAM in low-memory cloud mode
+                return list(range(len(new_vecs)))
             if self.vectors is None and self.vectors_path.exists():
                 self.vectors = np.load(self.vectors_path).astype(np.float32)
             mat = self.vectors
@@ -812,11 +923,16 @@ class ResearchVectorStore:
         work_type: str | None = None,
     ) -> dict[str, Any]:
         """Non-blocking semantic search using FTS5 seed documents projected onto SBERT 768-d vectors in ChromaDB."""
-        fts_res = self._fts_fallback(query, where_sql, params, top_k=8, offset=0)
+        t_fts = time.perf_counter()
+        fts_res = self._fts_fallback(query, where_sql, params, top_k=8, offset=0, include_total=False)
+        fts_ms = (time.perf_counter() - t_fts) * 1000.0
         seed_items = fts_res.get("items", [])
         q_vec = self._centroid_from_seed_items(seed_items)
         if q_vec is None:
             return self._fts_fallback(query, where_sql, params, top_k=top_k, offset=offset)
+
+        if fts_ms >= 500.0:
+            logger.warning("slow_fts_seed fts_ms=%.1f seeds=%d", fts_ms, len(seed_items))
 
         chroma_res = self._query_chroma_hybrid(
             q_vec=q_vec,
@@ -842,8 +958,16 @@ class ResearchVectorStore:
         params: list[Any],
         top_k: int,
         offset: int,
+        include_total: bool = True,
     ) -> dict[str, Any]:
-        fts_skip = {"and", "or", "not", "near", "the", "for", "with", "from", "that", "this", "using", "based"}
+        fts_skip = {
+            "and", "or", "not", "near", "the", "for", "with", "from", "that", "this",
+            "using", "based", "are", "was", "were", "has", "have", "can", "how", "what",
+            "why", "who", "when", "where", "which", "into", "over", "about", "between",
+            "dan", "yang", "untuk", "dari", "pada", "dengan", "atau", "dalam", "bisa",
+            "apa", "bagaimana", "tentang", "ke", "di", "in", "of", "to", "on", "at",
+            "by", "as", "is", "it", "an", "be",
+        }
         raw_tokens = [t.lower() for t in "".join(ch if ch.isalnum() else " " for ch in query).split() if len(t) > 1]
         tokens = [t for t in raw_tokens if t not in fts_skip] or [t for t in raw_tokens if t not in {"and", "or", "not", "near"}]
         if not tokens:
@@ -851,15 +975,19 @@ class ResearchVectorStore:
         fts_expr = " OR ".join(f'"{t}"' for t in tokens[:12])
         extra_where = where_sql.replace("WHERE ", "AND ") if where_sql else ""
         with get_db() as conn:
-            total = conn.execute(
-                f"""
-                SELECT COUNT(*)
-                FROM papers p
-                JOIN papers_fts f ON p.id = f.rowid
-                WHERE papers_fts MATCH ? {extra_where}
-                """,
-                [fts_expr, *params],
-            ).fetchone()[0]
+            total = 0
+            if include_total:
+                total = int(
+                    conn.execute(
+                        f"""
+                        SELECT COUNT(*)
+                        FROM papers p
+                        JOIN papers_fts f ON p.id = f.rowid
+                        WHERE papers_fts MATCH ? {extra_where}
+                        """,
+                        [fts_expr, *params],
+                    ).fetchone()[0]
+                )
             rows = conn.execute(
                 f"""
                 SELECT p.*, bm25(papers_fts) AS fts_rank
@@ -879,7 +1007,7 @@ class ResearchVectorStore:
             p["cosine_sim"] = round(min(0.85, max(0.35, 1.0 / (1.0 + math.exp(float(r["fts_rank"]) * 0.1)))), 4)
             p["hybrid_score"] = p["cosine_sim"]
             items.append(p)
-        return {"total": int(total), "mode": "fts_fallback", "items": items}
+        return {"total": total if include_total else len(items), "mode": "fts_fallback", "items": items}
 
 
 vector_store = ResearchVectorStore()

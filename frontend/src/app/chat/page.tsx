@@ -151,14 +151,17 @@ function ChatContent() {
       { id: aiMsgId, role: "assistant", content: "", citations: [] },
     ]);
 
+    const minYearBound = availableYears[0];
+    const maxYearBound = availableYears[availableYears.length - 1];
+
     await streamRagChat(
       {
         message: text,
         mode: activeMode,
         session_id: sessionId,
         topic_id: topicId !== "all" ? Number(topicId) : null,
-        year_min: yearMin,
-        year_max: yearMax,
+        year_min: yearMin > minYearBound ? yearMin : null,
+        year_max: yearMax < maxYearBound ? yearMax : null,
         work_type: workType !== "all" ? workType : null,
         pinned_paper_ids: pinned.map((p) => p.openalex_id),
         top_k: topK,

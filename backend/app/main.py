@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger("researchmate.api")
+_HEALTH_CACHE: dict[str, Any] = {"ts": 0.0, "paper_count": 0, "topic_count": 0}
+_HEALTH_CACHE_TTL_SEC = 60.0
 
 from .analytics_service import get_chat_suggestions, get_dashboard_overview, get_filter_options, get_topic_detail
 from .config import (
@@ -107,7 +113,25 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    max_age=86400,
 )
+
+
+@app.middleware("http")
+async def timing_header_middleware(request: Request, call_next):
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.1f}"
+    if elapsed_ms >= 2000.0:
+        logger.warning(
+            "slow_request method=%s path=%s status=%d elapsed_ms=%.1f",
+            request.method,
+            request.url.path,
+            response.status_code,
+            elapsed_ms,
+        )
+    return response
 
 
 class ChatRequest(BaseModel):
@@ -142,12 +166,21 @@ class SchedulerUpdateRequest(BaseModel):
 
 
 @app.get("/api/health")
-def health_check() -> dict[str, Any]:
-    with get_db() as conn:
-        paper_count = int(conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0])
-        topic_count = int(conn.execute("SELECT COUNT(*) FROM topics").fetchone()[0])
+def health_check(deep: bool = Query(default=False, description="Force live SQLite and ChromaDB count checks")) -> dict[str, Any]:
+    now = time.monotonic()
+    if deep or _HEALTH_CACHE["paper_count"] == 0 or (now - _HEALTH_CACHE["ts"]) >= _HEALTH_CACHE_TTL_SEC:
+        with get_db() as conn:
+            paper_count = int(conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0])
+            topic_count = int(conn.execute("SELECT COUNT(*) FROM topics").fetchone()[0])
+        _HEALTH_CACHE["paper_count"] = paper_count
+        _HEALTH_CACHE["topic_count"] = topic_count
+        _HEALTH_CACHE["ts"] = now
+    else:
+        paper_count = int(_HEALTH_CACHE["paper_count"])
+        topic_count = int(_HEALTH_CACHE["topic_count"])
+
     job = scheduler.get_job(SYNC_JOB_ID)
-    chroma_count = vector_store.get_chroma_count()
+    chroma_count = vector_store.get_chroma_count(force_refresh=deep)
     return {
         "status": "ok",
         "papers_count": paper_count,
