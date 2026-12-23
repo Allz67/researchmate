@@ -25,6 +25,9 @@ import {
   Loader2,
   ShieldCheck,
   RefreshCw,
+  Maximize2,
+  Minimize2,
+  Square,
 } from "lucide-react";
 import {
   apiGet,
@@ -89,9 +92,42 @@ function ChatContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [mobileRefsOpen, setMobileRefsOpen] = useState<boolean>(false);
+  const [desktopExpanded, setDesktopExpanded] = useState<boolean>(false);
 
   const endRef = useRef<HTMLDivElement>(null);
   const didAutoRun = useRef<boolean>(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("researchmate_chat_expanded") === "1") {
+        setDesktopExpanded(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
+
+  const toggleDesktopExpanded = () => {
+    setDesktopExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("researchmate_chat_expanded", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const stopStreaming = () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setStreaming(false);
+  };
 
   const availableYears =
     filters?.years && filters.years.length > 0
@@ -156,50 +192,62 @@ function ChatContent() {
     const minYearBound = availableYears[0];
     const maxYearBound = availableYears[availableYears.length - 1];
 
-    await streamRagChat(
-      {
-        message: text,
-        mode: activeMode,
-        session_id: sessionId,
-        topic_id: topicId !== "all" ? Number(topicId) : null,
-        year_min: yearMin > minYearBound ? yearMin : null,
-        year_max: yearMax < maxYearBound ? yearMax : null,
-        work_type: workType !== "all" ? workType : null,
-        pinned_paper_ids: pinned.map((p) => p.openalex_id),
-        top_k: topK,
-      },
-      {
-        onMeta: (meta) => {
-          setSessionId(meta.session_id);
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === userMsgId ? { ...m, rewritten_query: meta.rewritten_query } : m
-            )
-          );
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
+    try {
+      await streamRagChat(
+        {
+          message: text,
+          mode: activeMode,
+          session_id: sessionId,
+          topic_id: topicId !== "all" ? Number(topicId) : null,
+          year_min: yearMin > minYearBound ? yearMin : null,
+          year_max: yearMax < maxYearBound ? yearMax : null,
+          work_type: workType !== "all" ? workType : null,
+          pinned_paper_ids: pinned.map((p) => p.openalex_id),
+          top_k: topK,
         },
-        onCitations: (cits) => {
-          setActiveCitations(cits);
-          setMessages((prev) =>
-            prev.map((m) => (m.id === aiMsgId ? { ...m, citations: cits } : m))
-          );
+        {
+          onMeta: (meta) => {
+            setSessionId(meta.session_id);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === userMsgId ? { ...m, rewritten_query: meta.rewritten_query } : m
+              )
+            );
+          },
+          onCitations: (cits) => {
+            setActiveCitations(cits);
+            setMessages((prev) =>
+              prev.map((m) => (m.id === aiMsgId ? { ...m, citations: cits } : m))
+            );
+          },
+          onDelta: (chunk) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === aiMsgId ? { ...m, content: m.content + chunk } : m
+              )
+            );
+          },
+          onDone: () => {
+            setStreaming(false);
+            loadSessions();
+          },
+          onError: (msg) => {
+            setErrorMsg(msg);
+            setStreaming(false);
+          },
         },
-        onDelta: (chunk) => {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === aiMsgId ? { ...m, content: m.content + chunk } : m
-            )
-          );
-        },
-        onDone: () => {
-          setStreaming(false);
-          loadSessions();
-        },
-        onError: (msg) => {
-          setErrorMsg(msg);
-          setStreaming(false);
-        },
+        controller.signal
+      );
+    } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
       }
-    );
+      setStreaming(false);
+    }
   };
 
   useEffect(() => {
@@ -265,7 +313,7 @@ function ChatContent() {
 
   const focusCitation = (idx: number) => {
     setHighlightedCitation(idx);
-    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+    if (desktopExpanded || (typeof window !== "undefined" && window.innerWidth < 1024)) {
       setMobileRefsOpen(true);
     }
     setTimeout(() => {
@@ -531,18 +579,30 @@ function ChatContent() {
   );
 
   return (
-    <div className="mx-auto grid h-[calc(100dvh-108px)] max-w-[1440px] grid-cols-1 gap-3 px-2.5 py-2.5 sm:px-4 sm:py-3 lg:h-[calc(100dvh-65px)] lg:grid-cols-12 lg:gap-4 lg:py-4">
-      {/* LEFT SIDEBAR: SESSIONS + REFERENCE FILTERS (DESKTOP) */}
-      <aside className="hidden flex-col gap-3 overflow-y-auto lg:col-span-3 lg:flex">
+    <div
+      className={`mx-auto grid h-[calc(100dvh-106px)] grid-cols-1 gap-2.5 px-2 py-2 sm:gap-3 sm:px-4 sm:py-3 lg:h-[calc(100dvh-65px)] lg:grid-cols-12 lg:gap-4 lg:py-4 ${
+        desktopExpanded ? "max-w-[1200px]" : "max-w-[1440px]"
+      }`}
+    >
+      {/* LEFT SIDEBAR: SESSIONS + REFERENCE FILTERS (DESKTOP STANDARD MODE) */}
+      <aside
+        className={`hidden flex-col gap-3 overflow-y-auto lg:col-span-3 ${
+          desktopExpanded ? "" : "lg:flex"
+        }`}
+      >
         {renderSidebarContent()}
       </aside>
 
       {/* CENTER: MAIN CHAT WORKSPACE */}
-      <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-[#ebe4d6] bg-white shadow-xs sm:rounded-3xl lg:col-span-5 xl:col-span-6">
-        {/* Solid Flat #2d5af7 Top Mode Bar + Mobile Controls */}
-        <div className="flex flex-col gap-2 border-b border-[#ebe4d6] bg-[#2d5af7] px-3 py-2.5 text-white sm:px-4 sm:py-3">
-          {/* Mobile utility bar: History/Filters & References */}
-          <div className="flex items-center justify-between gap-2 lg:hidden">
+      <section
+        className={`flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-[#ebe4d6] bg-white shadow-xs sm:rounded-3xl ${
+          desktopExpanded ? "lg:col-span-12" : "lg:col-span-5 xl:col-span-6"
+        }`}
+      >
+        {/* Solid Flat #2d5af7 Top Mode Bar + Mobile / Focus Controls */}
+        <div className="flex flex-col gap-1.5 border-b border-[#ebe4d6] bg-[#2d5af7] px-2.5 py-2 text-white sm:gap-2 sm:px-4 sm:py-3">
+          {/* Utility bar: always visible on mobile, also shown on desktop when expanded */}
+          <div className={`flex items-center justify-between gap-2 ${desktopExpanded ? "" : "lg:hidden"}`}>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -601,9 +661,31 @@ function ChatContent() {
                 );
               })}
             </div>
-            <span className="hidden shrink-0 items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white xl:inline-flex">
-              <ShieldCheck className="h-3.5 w-3.5 fill-white text-[#f65c02]" /> Berbasis Jurnal Asli
-            </span>
+            <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
+              {!desktopExpanded && (
+                <span className="hidden items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white xl:inline-flex">
+                  <ShieldCheck className="h-3.5 w-3.5 fill-white text-[#f65c02]" /> Berbasis Jurnal Asli
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={toggleDesktopExpanded}
+                title={desktopExpanded ? "Kembali ke tampilan 3 kolom standar" : "Perbesar area chat (mode fokus)"}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-white/25"
+              >
+                {desktopExpanded ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    <span>Standar</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    <span>Perbesar</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -677,15 +759,15 @@ function ChatContent() {
                 className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
               >
                 {msg.role === "user" ? (
-                  <div className="max-w-[85%] space-y-1.5">
-                    <div className="rounded-2xl rounded-tr-sm bg-[#2d5af7] px-4 py-3 text-sm font-semibold text-white shadow-sm">
+                  <div className="max-w-[92%] space-y-1.5 sm:max-w-[85%]">
+                    <div className="rounded-2xl rounded-tr-sm bg-[#2d5af7] px-3.5 py-2.5 text-sm font-semibold text-white shadow-sm sm:px-4 sm:py-3">
                       {msg.content}
                     </div>
                     {msg.rewritten_query && (
-                      <div className="flex items-center justify-end gap-1.5 text-[11px] text-slate-400">
-                        <Search className="h-3 w-3 text-[#f65c02]" />
-                        <span>Kata kunci pencarian:</span>
-                        <span className="rounded-md border border-[#ebe4d6] bg-[#fffbf4] px-2 py-0.5 font-mono text-[10px] text-slate-600">
+                      <div className="flex flex-wrap items-center justify-end gap-1 text-[11px] text-slate-400">
+                        <Search className="h-3 w-3 shrink-0 text-[#f65c02]" />
+                        <span>Kata kunci:</span>
+                        <span className="max-w-full break-words rounded-md border border-[#ebe4d6] bg-[#fffbf4] px-2 py-0.5 font-mono text-[10px] text-slate-600">
                           {msg.rewritten_query}
                         </span>
                       </div>
@@ -704,7 +786,7 @@ function ChatContent() {
                         <button
                           onClick={() => {
                             setActiveCitations(msg.citations || []);
-                            if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                            if (desktopExpanded || (typeof window !== "undefined" && window.innerWidth < 1024)) {
                               setMobileRefsOpen(true);
                             }
                           }}
@@ -774,7 +856,7 @@ function ChatContent() {
         >
           <div className="flex items-end gap-2">
             <textarea
-              rows={2}
+              rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -785,26 +867,43 @@ function ChatContent() {
               }}
               placeholder={
                 mode === "idea"
-                  ? "Ceritakan minat risetmu ke Rema untuk ide & celah riset..."
+                  ? "Ceritakan minat risetmu untuk ide & celah riset..."
                   : mode === "compare"
                     ? "Minta Rema membandingkan metode atau paper..."
-                    : "Tulis pertanyaan risetmu untuk Rema (ID atau EN)..."
+                    : "Tulis pertanyaan risetmu (ID atau EN)..."
               }
-              className="flex-1 resize-none rounded-2xl border-2 border-[#e8dfd0] bg-[#fffbf4] px-3.5 py-2 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#2d5af7] focus:bg-white focus:outline-none sm:px-4 sm:py-2.5 sm:text-sm"
+              className="min-h-[44px] flex-1 resize-none rounded-2xl border-2 border-[#e8dfd0] bg-[#fffbf4] px-3.5 py-2.5 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#2d5af7] focus:bg-white focus:outline-none sm:min-h-[56px] sm:px-4 sm:text-sm"
             />
-            <button
-              type="submit"
-              disabled={streaming || !input.trim()}
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#f65c02] text-white shadow-md transition hover:bg-[#e05200] disabled:opacity-40 sm:h-12 sm:w-12"
-            >
-              {streaming ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
-            </button>
+            {streaming ? (
+              <button
+                type="button"
+                onClick={stopStreaming}
+                title="Hentikan jawaban"
+                aria-label="Hentikan jawaban"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-800 text-white shadow-md transition hover:bg-slate-700 sm:h-12 sm:w-12"
+              >
+                <Square className="h-4 w-4 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                aria-label="Kirim pertanyaan"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#f65c02] text-white shadow-md transition hover:bg-[#e05200] disabled:opacity-40 sm:h-12 sm:w-12"
+              >
+                <Send className="h-5 w-5" />
+              </button>
+            )}
           </div>
         </form>
       </section>
 
-      {/* RIGHT PANEL: LIVE EVIDENCE & CITATIONS (DESKTOP) */}
-      <aside className="hidden h-full flex-col overflow-hidden rounded-2xl border border-[#ece3d3] bg-white lg:col-span-4 lg:flex xl:col-span-3">
+      {/* RIGHT PANEL: LIVE EVIDENCE & CITATIONS (DESKTOP STANDARD MODE) */}
+      <aside
+        className={`hidden h-full flex-col overflow-hidden rounded-2xl border border-[#ece3d3] bg-white lg:col-span-4 xl:col-span-3 ${
+          desktopExpanded ? "" : "lg:flex"
+        }`}
+      >
         <div className="border-b border-[#ece3d3] bg-[#fffbf4] px-4 py-3.5">
           <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <BookOpen className="h-4 w-4 text-[#f65c02]" />
@@ -820,11 +919,13 @@ function ChatContent() {
         </div>
       </aside>
 
-      {/* MOBILE DRAWER: FILTERS & CHAT HISTORY */}
+      {/* DRAWER: FILTERS & CHAT HISTORY (mobile & desktop focus mode) */}
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-50 flex justify-start bg-slate-950/45 backdrop-blur-[2px] lg:hidden"
+          className={`fixed inset-0 z-50 flex justify-start bg-slate-950/45 backdrop-blur-[2px] ${
+            desktopExpanded ? "" : "lg:hidden"
+          }`}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -849,11 +950,13 @@ function ChatContent() {
         </div>
       )}
 
-      {/* MOBILE DRAWER: LIVE EVIDENCE & CITATIONS */}
+      {/* DRAWER: LIVE EVIDENCE & CITATIONS (mobile & desktop focus mode) */}
       {mobileRefsOpen && (
         <div
           onClick={() => setMobileRefsOpen(false)}
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[2px] lg:hidden"
+          className={`fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[2px] ${
+            desktopExpanded ? "" : "lg:hidden"
+          }`}
         >
           <div
             onClick={(e) => e.stopPropagation()}

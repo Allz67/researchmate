@@ -314,6 +314,9 @@ def stream_rag_chat(
     interaction_id: str | None = None
     first_token_ms: float | None = None
 
+    # Adaptive output token budget: compare mode generates wide Markdown tables and needs more headroom
+    max_tokens = 3600 if mode == "compare" else 2600
+
     # Deduplicated fallback model chain so momentary 503/429 never stalls the user
     fallback_models = list(dict.fromkeys([GEMINI_CHAT_MODEL, "gemini-3.1-flash-lite", "gemini-4-hydrogen"]))
     for idx_m, candidate_model in enumerate(fallback_models):
@@ -323,7 +326,7 @@ def stream_rag_chat(
                 model=candidate_model,
                 system_instruction=system_instruction,
                 input=full_input,
-                generation_config={"max_output_tokens": 2200},
+                generation_config={"max_output_tokens": max_tokens},
                 stream=True,
                 store=False,
             )

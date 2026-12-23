@@ -59,7 +59,7 @@ export default function FloatingChatWidget() {
     <div className="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-2.5 sm:bottom-5 sm:right-5">
       {/* Expanded Mini Consultation Card */}
       {open && (
-        <div className="w-[calc(100vw-2rem)] max-w-[370px] overflow-hidden rounded-3xl border-2 border-[#2d5af7]/25 bg-white shadow-2xl">
+        <div className="max-h-[80dvh] w-[calc(100vw-2rem)] max-w-[370px] overflow-y-auto rounded-3xl border-2 border-[#2d5af7]/25 bg-white shadow-2xl">
           <div className="flex items-center justify-between bg-[#2d5af7] px-5 py-3.5 text-white">
             <div className="flex items-center gap-2.5">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#fffbf4] p-1 shadow-xs">
@@ -127,9 +127,9 @@ export default function FloatingChatWidget() {
         </div>
       )}
 
-      {/* Helpful Nudge Callout */}
+      {/* Helpful Nudge Callout (desktop/tablet only so mobile content stays unobstructed) */}
       {!open && !dismissedBubble && pathname === "/" && (
-        <div className="flex items-center gap-2 rounded-2xl border border-[#ece3d3] bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-md">
+        <div className="hidden items-center gap-2 rounded-2xl border border-[#ece3d3] bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-md sm:flex">
           <span className="h-2 w-2 rounded-full bg-[#f65c02]" />
           <span>Bingung cari topik riset? Yuk diskusi bareng Rema!</span>
           <button
@@ -142,14 +142,14 @@ export default function FloatingChatWidget() {
         </div>
       )}
 
-      {/* Floating Rema Mascot Button */}
+      {/* Floating Rema Mascot Button (compact circle on mobile, pill on desktop) */}
       <button
         onClick={() => setOpen((prev) => !prev)}
-        className="group flex items-center gap-2.5 rounded-full border-2 border-white bg-[#2d5af7] py-1.5 pl-2 pr-5 text-sm font-semibold text-white shadow-lg transition hover:bg-[#1e43cc]"
+        className="group flex items-center gap-2.5 rounded-full border-2 border-white bg-[#2d5af7] p-1 text-sm font-semibold text-white shadow-lg transition hover:bg-[#1e43cc] sm:py-1.5 sm:pl-2 sm:pr-5"
         aria-label="Buka konsultasi bersama Rema"
       >
         {open ? (
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#f65c02]">
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#f65c02] sm:h-10 sm:w-10">
             <X className="h-5 w-5 text-white" />
           </span>
         ) : (
@@ -157,7 +157,7 @@ export default function FloatingChatWidget() {
             <RemaMascot variant="head" className="h-10 w-10" />
           </span>
         )}
-        <div className="text-left leading-tight">
+        <div className="hidden text-left leading-tight sm:block">
           <div className="font-display text-xs font-bold text-white">Tanya Rema</div>
           <div className="text-[11px] text-blue-100">Konsultasi Riset</div>
         </div>

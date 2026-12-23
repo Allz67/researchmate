@@ -300,13 +300,25 @@ export async function streamRagChat(
     onDelta?: (text: string) => void;
     onDone?: (data: { session_id: string; model: string }) => void;
     onError?: (msg: string) => void;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/chat/stream`, {
-    method: "POST",
-    headers: buildClientHeaders("/api/chat/stream", { "Content-Type": "application/json" }),
-    body: JSON.stringify({ ...payload, client_id: getOrCreateClientId() }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/chat/stream`, {
+      method: "POST",
+      headers: buildClientHeaders("/api/chat/stream", { "Content-Type": "application/json" }),
+      body: JSON.stringify({ ...payload, client_id: getOrCreateClientId() }),
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      handlers.onDone?.({ session_id: payload.session_id || "", model: "" });
+      return;
+    }
+    handlers.onError?.("Tidak dapat terhubung ke server RAG. Periksa koneksi lalu coba lagi.");
+    return;
+  }
 
   if (!res.ok || !res.body) {
     handlers.onError?.(`Gagal terhubung ke server RAG (HTTP ${res.status}).`);
@@ -316,33 +328,68 @@ export async function streamRagChat(
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  let sawTerminalEvent = false;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop() || "";
-
-    for (const rawBlock of chunks) {
-      let evName = "message";
-      let dataStr = "";
-      for (const line of rawBlock.split("\n")) {
-        if (line.startsWith("event:")) evName = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+  const dispatchBlock = (rawBlock: string) => {
+    let evName = "message";
+    let dataStr = "";
+    for (const line of rawBlock.split("\n")) {
+      if (line.startsWith("event:")) evName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+    }
+    if (!dataStr) return;
+    try {
+      const parsed = JSON.parse(dataStr);
+      if (evName === "meta") handlers.onMeta?.(parsed);
+      else if (evName === "citations") handlers.onCitations?.(parsed.citations || []);
+      else if (evName === "delta") handlers.onDelta?.(parsed.text || "");
+      else if (evName === "done") {
+        sawTerminalEvent = true;
+        handlers.onDone?.(parsed);
+      } else if (evName === "error") {
+        sawTerminalEvent = true;
+        handlers.onError?.(parsed.message || "Terjadi galat pada streaming.");
       }
-      if (!dataStr) continue;
-      try {
-        const parsed = JSON.parse(dataStr);
-        if (evName === "meta") handlers.onMeta?.(parsed);
-        else if (evName === "citations") handlers.onCitations?.(parsed.citations || []);
-        else if (evName === "delta") handlers.onDelta?.(parsed.text || "");
-        else if (evName === "done") handlers.onDone?.(parsed);
-        else if (evName === "error") handlers.onError?.(parsed.message || "Terjadi galat pada streaming.");
-      } catch {
-        // ignore partial JSON frames
+    } catch {
+      // ignore partial JSON frames
+    }
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+      for (const rawBlock of chunks) {
+        dispatchBlock(rawBlock);
       }
+    }
+    // Flush any remaining SSE frame sent without trailing double newline
+    if (buffer.trim()) {
+      dispatchBlock(buffer);
+    }
+    // Guarantee the UI spinner stops even if the upstream proxy closes the SSE stream silently
+    if (!sawTerminalEvent) {
+      handlers.onError?.("Koneksi streaming terputus sebelum jawaban selesai. Silakan kirim ulang atau klik Sesi Baru.");
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      if (!sawTerminalEvent) {
+        handlers.onDone?.({ session_id: payload.session_id || "", model: "" });
+      }
+      return;
+    }
+    if (!sawTerminalEvent) {
+      handlers.onError?.("Aliran jawaban terputus tiba-tiba. Silakan coba kirim ulang pertanyaan.");
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore already released lock
     }
   }
 }
